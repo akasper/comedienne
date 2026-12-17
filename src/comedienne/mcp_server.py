@@ -7,6 +7,7 @@ import sys
 
 from comedienne.analyze import analyze_source
 from comedienne.cache import AnalysisCache, default_cache_dir
+from comedienne.chapters import build_chapters_document, fetch_media_info
 from comedienne.config import AnalyzeParams, default_model, default_ollama_host
 from comedienne.ollama.client import list_installed_models
 from comedienne.self_test import run_self_test
@@ -40,6 +41,13 @@ def _build_mcp():
         end_sec: float | None = None,
         ollama_host: str | None = None,
         no_raw_cache: bool = False,
+        chapters: list[str] | None = None,
+        skip_chapters: list[str] | None = None,
+        speaker_ref: str | None = None,
+        speaker_ref_range: str | None = None,
+        speaker_threshold: float = 0.55,
+        speaker_pad_trailing: float = 15.0,
+        speaker_stride: float = 7.5,
     ) -> dict:
         """Analyze a video URL or local path for laughter and applause events."""
         params = AnalyzeParams(
@@ -49,6 +57,13 @@ def _build_mcp():
             use_prefilter=use_prefilter,
             start_sec=start_sec,
             end_sec=end_sec,
+            chapter_patterns=list(chapters or []),
+            skip_chapter_patterns=list(skip_chapters or []),
+            speaker_ref=speaker_ref,
+            speaker_ref_range=speaker_ref_range,
+            speaker_threshold=speaker_threshold,
+            speaker_pad_trailing=speaker_pad_trailing,
+            speaker_stride=speaker_stride,
         )
         cache = AnalysisCache(
             default_cache_dir(),
@@ -64,6 +79,13 @@ def _build_mcp():
             keep_raw_cache=not no_raw_cache,
             progress=lambda msg: logger.info(msg),
         )
+
+    @mcp.tool()
+    def list_chapters(url: str, ollama_host: str | None = None) -> dict:
+        """Return yt-dlp chapter metadata for a URL or local file (no download)."""
+        del ollama_host  # reserved for API symmetry
+        info, chapter_list = fetch_media_info(url)
+        return build_chapters_document(info, chapter_list, source=url)
 
     @mcp.tool()
     def list_models(ollama_host: str | None = None) -> list:
