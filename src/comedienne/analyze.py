@@ -150,6 +150,7 @@ def analyze_source(
     events = merge_window_hits(
         hits,
         envelope,
+        envelope_time_offset=time_offset,
         merge_gap_sec=params.merge_gap_sec,
         min_confidence=params.min_confidence,
         intensity_weights=params.intensity_weights,
@@ -162,7 +163,7 @@ def analyze_source(
         "elapsed_sec": round(elapsed, 2),
     }
 
-    video = {
+    video: dict[str, Any] = {
         "url": info.url,
         "id": info.id,
         "title": info.title,
@@ -170,6 +171,13 @@ def analyze_source(
         "duration_sec": round(full_duration, 2),
         "extractor": info.extractor,
     }
+    if params.start_sec is not None or params.end_sec is not None:
+        slice_end = params.end_sec if params.end_sec is not None else full_duration
+        video["analysis_slice_sec"] = {
+            "start": round(time_offset, 2),
+            "end": round(slice_end, 2),
+            "duration": round(analysis_duration, 2),
+        }
 
     return build_output_document(
         video=video,

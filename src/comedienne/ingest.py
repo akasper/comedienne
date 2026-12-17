@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,6 +73,29 @@ def normalize_audio(
         ]
     )
     _run(cmd)
+
+
+class EmptyAudioError(RuntimeError):
+    """Raised when normalization produces no PCM samples."""
+
+
+def wav_frame_count(path: Path) -> int:
+    """Return the number of PCM frames in a WAV file, or 0 if unreadable."""
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return wf.getnframes()
+    except (wave.Error, OSError):
+        return 0
+
+
+def assert_wav_has_samples(path: Path, *, context: str = "audio") -> None:
+    if not path.is_file():
+        raise EmptyAudioError(f"{context}: file missing ({path})")
+    n = wav_frame_count(path)
+    if n <= 0:
+        raise EmptyAudioError(
+            f"{context}: normalized WAV has no audio samples ({path}, {path.stat().st_size} bytes)"
+        )
 
 
 def _duration_from_ffprobe(path: Path) -> float:
@@ -214,6 +238,11 @@ def prepare_normalized_wav(
         )
         fp = source_fingerprint(source, None, start_sec=start_sec, end_sec=end_sec)
 
+    # yt-dlp --download-sections already trims URL downloads; ffmpeg must not re-seek.
+    url_already_sectioned = not is_local_media(source) and (
+        start_sec is not None or end_sec is not None
+    )
+
     if cache.has_normalized(fp):
         cached = cache.normalized_audio_path(fp)
         meta = cache.load_metadata(fp)
@@ -222,9 +251,15 @@ def prepare_normalized_wav(
         return cached, info, fp
 
     norm_tmp = work / "normalized.wav"
-    normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
-    if norm_tmp.is_file() and info.duration_sec <= 0:
-        info.duration_sec = _duration_from_ffprobe(norm_tmp)
+    if url_already_sectioned:
+        normalize_audio(raw_path, norm_tmp)
+    else:
+        normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
+    assert_wav_has_samples(norm_tmp, context="normalize_audio")
+    if info.duration_sec <= 0:
+        probed = _duration_from_ffprobe(norm_tmp)
+        if probed > 0:
+            info.duration_sec = probed
     stored = cache.store_normalized(fp, norm_tmp)
     cache.save_metadata(
         fp,

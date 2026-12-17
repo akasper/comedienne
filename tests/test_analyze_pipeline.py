@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 import httpx
+import numpy as np
 import respx
 from typer.testing import CliRunner
 
@@ -94,7 +95,7 @@ def test_cli_models_json():
 
 
 @respx.mock
-def test_analyze_slice_timestamps(tmp_wav, tmp_path):
+def test_analyze_slice_timestamps(tmp_path):
     host = "http://127.0.0.1:9"
     ver = httpx.Response(200, json={"version": "0.40.23"})
     respx.get(f"{host}/api/version").mock(return_value=ver)
@@ -104,6 +105,21 @@ def test_analyze_slice_timestamps(tmp_wav, tmp_path):
             json={"answers": {"laughter": {"noul": 0.95}, "applause": {"noul": 0.0}}},
         )
     )
+    from scipy.io import wavfile
+
+    from comedienne.signal import SAMPLE_RATE
+
+    duration = 120.0
+    n = int(duration * SAMPLE_RATE)
+    samples = np.zeros(n, dtype=np.float32)
+    burst_at = 102.0
+    b0 = int(burst_at * SAMPLE_RATE)
+    b1 = int((burst_at + 1.0) * SAMPLE_RATE)
+    t = np.linspace(0, 1.0, b1 - b0, endpoint=False)
+    samples[b0:b1] = 0.3 * np.sin(2 * np.pi * 440 * t)
+    wav_path = tmp_path / "slice_me.wav"
+    wavfile.write(wav_path, SAMPLE_RATE, (samples * 32767).astype(np.int16))
+
     cache = AnalysisCache(tmp_path / "cache")
     params = AnalyzeParams(
         window_sec=1.0,
@@ -115,7 +131,7 @@ def test_analyze_slice_timestamps(tmp_wav, tmp_path):
     )
     with patch("comedienne.analyze.read_wav_segment", return_value=b"RIFFfake"):
         doc = analyze_source(
-            str(tmp_wav),
+            str(wav_path),
             model="d1-omni:600m",
             backend="systemone",
             ollama_host=host,
@@ -124,6 +140,7 @@ def test_analyze_slice_timestamps(tmp_wav, tmp_path):
         )
     if doc["events"]:
         assert all(ev["start_sec"] >= 100.0 for ev in doc["events"])
+        assert all(ev["end_sec"] <= 103.0 for ev in doc["events"])
 
 
 @respx.mock

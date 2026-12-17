@@ -30,6 +30,7 @@ def merge_window_hits(
     hits: list[WindowHit],
     envelope: AudioEnvelope,
     *,
+    envelope_time_offset: float = 0.0,
     merge_gap_sec: float = 2.0,
     min_confidence: float = 0.5,
     intensity_weights: dict[str, float] | None = None,
@@ -61,9 +62,14 @@ def merge_window_hits(
                 merged.append(h)
 
         for m in merged:
-            rs, re = refine_event_bounds(envelope, m.start_sec, m.end_sec)
+            # Envelope is slice-relative; event timestamps stay in original-video seconds.
+            env_rs = m.start_sec - envelope_time_offset
+            env_re = m.end_sec - envelope_time_offset
+            rs_rel, re_rel = refine_event_bounds(envelope, env_rs, env_re)
+            rs = rs_rel + envelope_time_offset
+            re = re_rel + envelope_time_offset
             dur = max(0.1, re - rs)
-            rel_db = relative_db_at(envelope, rs, re)
+            rel_db = relative_db_at(envelope, rs_rel, re_rel)
             intensity = combine_intensity(
                 m.model_score,
                 rel_db,
