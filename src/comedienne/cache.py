@@ -14,6 +14,9 @@ from comedienne.ingest import wav_frame_count
 
 CACHE_SCHEMA = "1"
 
+# Bumped when URL slice ingest changes (v1: yt-dlp --download-sections; v2: full download + ffmpeg).
+URL_SLICE_INGEST_VERSION = "2"
+
 # Minimum on-disk size for a valid 16 kHz mono s16 WAV with at least one sample.
 _MIN_VALID_WAV_BYTES = 46
 
@@ -47,6 +50,14 @@ def source_fingerprint(
         payload = f"url:{source}"
     if start_sec is not None or end_sec is not None:
         payload += f":slice:{start_sec}:{end_sec}"
+        if path is None:
+            payload += f":ingest:{URL_SLICE_INGEST_VERSION}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def url_download_fingerprint(source: str) -> str:
+    """Stable key for caching full audio downloaded from a URL (no time slice)."""
+    payload = f"url:{source}:download"
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
@@ -78,7 +89,45 @@ class AnalysisCache:
         if self.enabled:
             self.root.mkdir(parents=True, exist_ok=True)
         self._audio_dir = self.root / "audio"
+        self._raw_dir = self.root / "raw"
         self._windows_dir = self.root / "windows"
+
+    def raw_audio_metadata_path(self, download_fp: str) -> Path:
+        return self._raw_dir / f"{download_fp}.meta.json"
+
+    def find_raw_audio(self, download_fp: str) -> Path | None:
+        if not self.enabled or not self._raw_dir.is_dir():
+            return None
+        for path in self._raw_dir.glob(f"{download_fp}.*"):
+            if path.suffix.lower() in {
+                ".wav",
+                ".m4a",
+                ".webm",
+                ".opus",
+                ".mp3",
+                ".ogg",
+                ".flac",
+            } and path.is_file() and path.stat().st_size > 0:
+                return path
+        return None
+
+    def store_raw_audio(self, download_fp: str, audio_path: Path, meta: dict[str, Any]) -> Path:
+        if not self.enabled:
+            return audio_path
+        self._raw_dir.mkdir(parents=True, exist_ok=True)
+        dest = self._raw_dir / f"{download_fp}{audio_path.suffix.lower()}"
+        if audio_path.resolve() != dest.resolve():
+            shutil.copy2(audio_path, dest)
+        self.raw_audio_metadata_path(download_fp).write_text(
+            json.dumps(meta, indent=2, sort_keys=True)
+        )
+        return dest
+
+    def load_raw_metadata(self, download_fp: str) -> dict[str, Any] | None:
+        mp = self.raw_audio_metadata_path(download_fp)
+        if not mp.is_file():
+            return None
+        return json.loads(mp.read_text())
 
     def normalized_audio_path(self, fingerprint: str) -> Path:
         return self._audio_dir / f"{fingerprint}.wav"
