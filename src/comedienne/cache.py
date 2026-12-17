@@ -10,7 +10,12 @@ from typing import Any
 
 from platformdirs import user_cache_dir
 
+from comedienne.ingest import wav_frame_count
+
 CACHE_SCHEMA = "1"
+
+# Minimum on-disk size for a valid 16 kHz mono s16 WAV with at least one sample.
+_MIN_VALID_WAV_BYTES = 46
 
 
 def default_cache_dir() -> Path:
@@ -58,6 +63,14 @@ def window_cache_key(
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def normalized_wav_is_valid(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if path.stat().st_size < _MIN_VALID_WAV_BYTES:
+        return False
+    return wav_frame_count(path) > 0
+
+
 class AnalysisCache:
     def __init__(self, root: Path | None, *, enabled: bool = True) -> None:
         self.enabled = enabled
@@ -74,8 +87,7 @@ class AnalysisCache:
         return self._audio_dir / f"{fingerprint}.meta.json"
 
     def has_normalized(self, fingerprint: str) -> bool:
-        p = self.normalized_audio_path(fingerprint)
-        return p.is_file() and p.stat().st_size > 0
+        return normalized_wav_is_valid(self.normalized_audio_path(fingerprint))
 
     def load_metadata(self, fingerprint: str) -> dict[str, Any] | None:
         mp = self.metadata_path(fingerprint)
@@ -90,6 +102,9 @@ class AnalysisCache:
         self.metadata_path(fingerprint).write_text(json.dumps(meta, indent=2, sort_keys=True))
 
     def store_normalized(self, fingerprint: str, wav_path: Path) -> Path:
+        from comedienne.ingest import assert_wav_has_samples
+
+        assert_wav_has_samples(wav_path, context="cache store")
         dest = self.normalized_audio_path(fingerprint)
         if not self.enabled:
             return wav_path
