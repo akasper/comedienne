@@ -28,12 +28,20 @@ def _sha256_file(path: Path, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
-def source_fingerprint(source: str, path: Path | None) -> str:
+def source_fingerprint(
+    source: str,
+    path: Path | None,
+    *,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+) -> str:
     if path and path.is_file():
         stat = path.stat()
         payload = f"file:{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
     else:
         payload = f"url:{source}"
+    if start_sec is not None or end_sec is not None:
+        payload += f":slice:{start_sec}:{end_sec}"
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 

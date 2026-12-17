@@ -22,6 +22,14 @@ def test_source_fingerprint_file(tmp_path: Path):
     assert fp1 == fp2
 
 
+def test_source_fingerprint_slice_differs(tmp_path: Path):
+    p = tmp_path / "a.wav"
+    p.write_bytes(b"x" * 100)
+    full = source_fingerprint(str(p), p)
+    sliced = source_fingerprint(str(p), p, start_sec=10.0, end_sec=60.0)
+    assert full != sliced
+
+
 def test_disabled_cache(tmp_path: Path):
     cache = AnalysisCache(tmp_path, enabled=False)
     key = "k"

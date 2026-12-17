@@ -146,24 +146,26 @@ class PrefilterRegion:
 def prefilter_candidate_regions(
     envelope: AudioEnvelope,
     *,
-    db_above_baseline: float = 4.0,
-    min_flatness: float = 0.08,
+    db_above_baseline: float = 8.0,
+    min_flatness: float = 0.18,
+    burst_db_above_baseline: float = 5.0,
     min_region_sec: float = 0.5,
     pad_sec: float = 1.5,
 ) -> list[PrefilterRegion]:
     """
-    Conservative crowd-reaction candidates: energy above baseline or broadband noise.
-    Keeps quiet laughter that still rises slightly above ambient.
+    Crowd-reaction candidates: clear level bursts or broadband noise (applause).
+
+    Tuned to skip steady speech; enable with ``--prefilter`` when using slow chat models.
+    Fast ``systemone`` models (e.g. ``d1-omni:600m``) usually run full windows with
+    ``use_prefilter`` off (the default).
     """
     rms = envelope.rms_dbfs
     flat = envelope.spectral_flatness
     ft = envelope.frame_sec
     thr_db = envelope.baseline_dbfs + db_above_baseline
-    # Active if louder than soft threshold OR (moderately loud AND noise-like).
-    soft_thr = envelope.baseline_dbfs + 2.0
-    candidate = (rms >= thr_db) | (
-        (rms >= soft_thr) & (flat >= min_flatness) & (rms > envelope.baseline_dbfs + 0.5)
-    )
+    burst_thr = envelope.baseline_dbfs + burst_db_above_baseline
+    # Loud peak (laughter spike) OR noise-like broadband energy well above ambient.
+    candidate = (rms >= thr_db) | ((rms >= burst_thr) & (flat >= min_flatness))
     regions: list[PrefilterRegion] = []
     in_run = False
     run_start = 0

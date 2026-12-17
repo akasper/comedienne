@@ -19,6 +19,7 @@ KNOWN_AUDIO_MODELS: frozenset[str] = frozenset(
         "gemma4:e2b",
         "gemma4:e4b",
         "gemma4",
+        "qwen2.5-omni",
     }
 )
 
@@ -31,7 +32,7 @@ def default_ollama_host() -> str:
 
 
 def default_model() -> str:
-    return os.environ.get("OLLAMA_MODEL", "gemma4:e2b")
+    return os.environ.get("OLLAMA_MODEL", "d1-omni:600m")
 
 
 def default_backend() -> BackendKind:
@@ -46,7 +47,7 @@ class AnalyzeParams:
     window_sec: float = 10.0
     hop_sec: float = 5.0
     min_confidence: float = 0.5
-    use_prefilter: bool = True
+    use_prefilter: bool = False
     start_sec: float | None = None
     end_sec: float | None = None
     merge_gap_sec: float = 2.0

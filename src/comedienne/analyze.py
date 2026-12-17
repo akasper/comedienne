@@ -47,36 +47,44 @@ def analyze_source(
     resolved = resolve_backend(backend, model)  # type: ignore[arg-type]
 
     t0 = time.perf_counter()
+    time_offset = params.start_sec or 0.0
     wav_path, info, fingerprint = prepare_normalized_wav(
         source,
         cache,
         cookies_from_browser=cookies_from_browser,
         cookies_file=cookies_file,
-        start_sec=None,
-        end_sec=None,
+        start_sec=params.start_sec,
+        end_sec=params.end_sec,
     )
     envelope = compute_envelope_from_wav(wav_path)
-    duration = info.duration_sec or envelope.duration_sec()
+    sliced_duration = envelope.duration_sec()
+    full_duration = info.duration_sec or sliced_duration
+    if params.start_sec is not None or params.end_sec is not None:
+        clip_end = params.end_sec if params.end_sec is not None else full_duration
+        analysis_duration = max(0.0, clip_end - time_offset)
+    else:
+        analysis_duration = sliced_duration
+    analysis_duration = min(analysis_duration, sliced_duration)
 
     regions = None
     if params.use_prefilter:
         regions = prefilter_candidate_regions(envelope)
 
     all_windows = windows_for_analysis(
-        duration,
+        analysis_duration,
         params.window_sec,
         params.hop_sec,
         None,
-        params.start_sec,
-        params.end_sec,
+        None,
+        None,
     )
     windows = windows_for_analysis(
-        duration,
+        analysis_duration,
         params.window_sec,
         params.hop_sec,
         regions if params.use_prefilter else None,
-        params.start_sec,
-        params.end_sec,
+        None,
+        None,
     )
     total_windows = len(all_windows)
     prefiltered_windows = len(windows)
@@ -89,13 +97,15 @@ def analyze_source(
     hits: list[WindowHit] = []
 
     for i, (ws, we) in enumerate(windows):
+        abs_ws = ws + time_offset
+        abs_we = we + time_offset
         key = window_cache_key(
             fingerprint,
             model,
             params.window_sec,
             params.hop_sec,
-            ws,
-            we,
+            abs_ws,
+            abs_we,
             resolved,
         )
         cached = cache.get_window_result(key)
@@ -115,8 +125,8 @@ def analyze_source(
             hits.append(
                 WindowHit(
                     "laughter",
-                    ws,
-                    we,
+                    abs_ws,
+                    abs_we,
                     laugh_score,
                     float(result.get("laughter_confidence", laugh_score)),
                     str(result.get("notes", "")),
@@ -126,8 +136,8 @@ def analyze_source(
             hits.append(
                 WindowHit(
                     "applause",
-                    ws,
-                    we,
+                    abs_ws,
+                    abs_we,
                     app_score,
                     float(result.get("applause_confidence", app_score)),
                     str(result.get("notes", "")),
@@ -157,7 +167,7 @@ def analyze_source(
         "id": info.id,
         "title": info.title,
         "uploader": info.uploader,
-        "duration_sec": round(duration, 2),
+        "duration_sec": round(full_duration, 2),
         "extractor": info.extractor,
     }
 
