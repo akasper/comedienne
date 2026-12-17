@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -130,9 +131,6 @@ def ingest_url(
         "yt-dlp",
         "-f",
         "bestaudio/best",
-        "--extract-audio",
-        "--audio-format",
-        "wav",
         "-o",
         out_tmpl,
         "--print",
@@ -217,73 +215,80 @@ def prepare_normalized_wav(
 
     assert isinstance(cache, AnalysisCache)
     work = Path(tempfile.mkdtemp(prefix="comedienne-dl-"))
-
-    if is_local_media(source):
-        raw_path, info = ingest_local(source)
-        fp = source_fingerprint(source, raw_path, start_sec=start_sec, end_sec=end_sec)
-    else:
-        dl_fp = url_download_fingerprint(source)
-        cached_raw = cache.find_raw_audio(dl_fp)
-        if cached_raw is not None:
-            raw_path = cached_raw
-            meta = cache.load_raw_metadata(dl_fp) or {}
-            info = VideoInfo(
-                url=str(meta.get("url") or source),
-                id=str(meta.get("id") or cached_raw.stem),
-                title=str(meta.get("title") or cached_raw.stem),
-                uploader=str(meta.get("uploader") or ""),
-                duration_sec=float(meta.get("duration_sec") or _duration_from_ffprobe(cached_raw)),
-                extractor=str(meta.get("extractor") or "generic"),
-                source_path=cached_raw,
-            )
+    try:
+        if is_local_media(source):
+            raw_path, info = ingest_local(source)
+            fp = source_fingerprint(source, raw_path, start_sec=start_sec, end_sec=end_sec)
         else:
-            raw_path, info = ingest_url(
-                source,
-                work,
-                cookies_from_browser=cookies_from_browser,
-                cookies_file=cookies_file,
-            )
-            cache.store_raw_audio(
-                dl_fp,
-                raw_path,
-                {
-                    "url": info.url,
-                    "id": info.id,
-                    "title": info.title,
-                    "uploader": info.uploader,
-                    "duration_sec": info.duration_sec,
-                    "extractor": info.extractor,
-                },
-            )
-        fp = source_fingerprint(source, None, start_sec=start_sec, end_sec=end_sec)
+            dl_fp = url_download_fingerprint(source)
+            persist_raw = cache.enabled and cache.keep_raw_cache
+            cached_raw = cache.find_raw_audio(dl_fp) if persist_raw else None
+            if cached_raw is not None:
+                raw_path = cached_raw
+                meta = cache.load_raw_metadata(dl_fp) or {}
+                info = VideoInfo(
+                    url=str(meta.get("url") or source),
+                    id=str(meta.get("id") or cached_raw.stem),
+                    title=str(meta.get("title") or cached_raw.stem),
+                    uploader=str(meta.get("uploader") or ""),
+                    duration_sec=float(
+                        meta.get("duration_sec") or _duration_from_ffprobe(cached_raw)
+                    ),
+                    extractor=str(meta.get("extractor") or "generic"),
+                    source_path=cached_raw,
+                )
+            else:
+                raw_path, info = ingest_url(
+                    source,
+                    work,
+                    cookies_from_browser=cookies_from_browser,
+                    cookies_file=cookies_file,
+                )
+                if persist_raw:
+                    cache.store_raw_audio(
+                        dl_fp,
+                        raw_path,
+                        {
+                            "url": info.url,
+                            "id": info.id,
+                            "title": info.title,
+                            "uploader": info.uploader,
+                            "duration_sec": info.duration_sec,
+                            "extractor": info.extractor,
+                        },
+                    )
+            fp = source_fingerprint(source, None, start_sec=start_sec, end_sec=end_sec)
 
-    if cache.has_normalized(fp):
-        cached = cache.normalized_audio_path(fp)
-        meta = cache.load_metadata(fp)
-        if meta:
-            info = VideoInfo(**{**info.__dict__, **meta})
-        return cached, info, fp
+        if cache.has_normalized(fp):
+            cached = cache.normalized_audio_path(fp)
+            meta = cache.load_metadata(fp)
+            if meta:
+                info = VideoInfo(**{**info.__dict__, **meta})
+            return cached, info, fp
 
-    norm_tmp = work / "normalized.wav"
-    normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
-    assert_wav_has_samples(norm_tmp, context="normalize_audio")
-    if info.duration_sec <= 0:
-        probed = _duration_from_ffprobe(norm_tmp)
-        if probed > 0:
-            info.duration_sec = probed
-    stored = cache.store_normalized(fp, norm_tmp)
-    cache.save_metadata(
-        fp,
-        {
-            "url": info.url,
-            "id": info.id,
-            "title": info.title,
-            "uploader": info.uploader,
-            "duration_sec": info.duration_sec,
-            "extractor": info.extractor,
-        },
-    )
-    return stored, info, fp
+        norm_tmp = work / "normalized.wav"
+        normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
+        assert_wav_has_samples(norm_tmp, context="normalize_audio")
+        if info.duration_sec <= 0:
+            probed = _duration_from_ffprobe(norm_tmp)
+            if probed > 0:
+                info.duration_sec = probed
+        stored = cache.store_normalized(fp, norm_tmp)
+        cache.save_metadata(
+            fp,
+            {
+                "url": info.url,
+                "id": info.id,
+                "title": info.title,
+                "uploader": info.uploader,
+                "duration_sec": info.duration_sec,
+                "extractor": info.extractor,
+            },
+        )
+        return stored, info, fp
+    finally:
+        with suppress(OSError):
+            shutil.rmtree(work)
 
 
 def check_yt_dlp() -> tuple[bool, str]:

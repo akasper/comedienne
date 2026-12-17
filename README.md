@@ -60,6 +60,14 @@ comedienne analyze ./long.wav --start 120 --end 180
 # Optional pre-filter (skips quiet windows) — useful with slow chat models
 comedienne analyze ./long.wav --prefilter --model gemma4:e2b
 
+# Large batches: skip persisting full yt-dlp downloads (normalized audio + windows still cached)
+comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" --no-raw-cache
+
+# Inspect or clear on-disk cache (raw/, audio/, windows/)
+comedienne cache info
+comedienne cache clear
+comedienne cache clear --raw-only
+
 # List models (audio-capable highlighted)
 comedienne models
 
@@ -141,13 +149,25 @@ Stdio MCP server — logs go to **stderr** only.
 
 Tools:
 
-- `analyze_video(url, model?, min_confidence?, window_sec?, hop_sec?, use_prefilter?, start_sec?, end_sec?)`
+- `analyze_video(url, model?, min_confidence?, window_sec?, hop_sec?, use_prefilter?, start_sec?, end_sec?, no_raw_cache?)`
 - `list_models(ollama_host?)`
 - `self_test(model?, ollama_host?)`
 
 ## Caching & resume
 
-Normalized 16 kHz mono WAV and per-window Ollama results are cached under the platform cache dir (override with `--cache-dir`). Keys include source fingerprint, model, window/hop, and backend — interrupted long runs resume without redoing finished windows.
+Caches live under the platform cache dir (override with `--cache-dir`):
+
+| Subdir | Contents |
+|--------|-----------|
+| `raw/` | Full **compressed** yt-dlp audio (m4a/webm/opus, etc.) keyed by URL — reused across `--start`/`--end` slices on the same link |
+| `audio/` | Normalized 16 kHz mono WAV used for analysis |
+| `windows/` | Per-window Ollama classification JSON |
+
+Window keys include source fingerprint, model, window/hop, and backend — interrupted long runs resume without redoing finished windows.
+
+- `--no-raw-cache` — download to a temp dir only; do not populate `raw/` (helpful for hundreds of one-off URLs).
+- `--no-cache` — disables all cache reads/writes (including `raw/`).
+- `comedienne cache info` / `comedienne cache clear` — size and cleanup (`--raw-only` clears just `raw/`).
 
 ## Benchmark manifest
 

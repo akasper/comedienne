@@ -40,9 +40,17 @@ def analyze_source(
     cookies_from_browser: str | None = None,
     cookies_file: str | None = None,
     progress: ProgressFn | None = None,
+    keep_raw_cache: bool | None = None,
 ) -> dict[str, Any]:
     params = params or AnalyzeParams()
-    cache = cache or AnalysisCache(None, enabled=True)
+    if cache is None:
+        cache = AnalysisCache(
+            None,
+            enabled=True,
+            keep_raw_cache=True if keep_raw_cache is None else keep_raw_cache,
+        )
+    elif keep_raw_cache is not None:
+        cache.keep_raw_cache = keep_raw_cache
     client = OllamaClient(ollama_host)
     resolved = resolve_backend(backend, model)  # type: ignore[arg-type]
 
