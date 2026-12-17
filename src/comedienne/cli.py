@@ -60,7 +60,16 @@ def analyze_cmd(
     window: Annotated[float, typer.Option("--window")] = 10.0,
     hop: Annotated[float, typer.Option("--hop")] = 5.0,
     min_confidence: Annotated[float, typer.Option("--min-confidence")] = 0.5,
-    no_prefilter: Annotated[bool, typer.Option("--no-prefilter")] = False,
+    prefilter: Annotated[
+        bool,
+        typer.Option(
+            "--prefilter/--no-prefilter",
+            help=(
+                "RMS/spectral pre-filter before Ollama (skips quiet speech windows). "
+                "Off by default; useful with slow chat models."
+            ),
+        ),
+    ] = False,
     cache_dir: Annotated[
         Path | None,
         typer.Option("--cache-dir", help="Override cache directory."),
@@ -82,7 +91,7 @@ def analyze_cmd(
         window_sec=window,
         hop_sec=hop,
         min_confidence=min_confidence,
-        use_prefilter=not no_prefilter,
+        use_prefilter=prefilter,
         start_sec=start,
         end_sec=end,
     )

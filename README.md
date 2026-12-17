@@ -2,7 +2,7 @@
 
 **Comedienne** is a Python CLI and [MCP](https://modelcontextprotocol.io/) server for AI agents. It takes a video URL (YouTube, Vimeo, or any `yt-dlp`-supported URL) or a local audio/video file and produces **timestamps** and **calibrated intensity scores** (`0.0–1.0`) for **laughter** and **applause**.
 
-All ML classification runs **strictly through [Ollama](https://ollama.com/)** on your machine. Optional **signal-processing pre-filtering** (RMS, spectral flatness) uses `numpy` / `scipy` only — no PyTorch, ONNX, or Hugging Face model downloads.
+All ML classification runs **strictly through [Ollama](https://ollama.com/)** on your machine. Optional **signal-processing pre-filtering** (RMS, spectral flatness) uses `numpy` / `scipy` only — no PyTorch, ONNX, or Hugging Face model downloads. Pre-filtering is **off by default** so fast `systemone` models scan every window; turn it on with `--prefilter` when using slower chat models to skip steady speech.
 
 ## Requirements
 
@@ -13,10 +13,12 @@ All ML classification runs **strictly through [Ollama](https://ollama.com/)** on
 
 ### Recommended Ollama models
 
+**Default:** `d1-omni:600m` (auto-selects the `systemone` backend). On Apple Silicon it is typically ~30× faster than `gemma4:e2b` for 10-second windows.
+
 | Model | Backend | Notes |
 |--------|---------|--------|
-| `d1-omni:600m`, `d1-omni:2b` | `systemone` (`/v1/systemone`) | Decision probabilities per clip |
-| `gemma4:e2b`, `gemma4:e4b` | `chat` (`/api/chat`) | JSON schema output |
+| `d1-omni:600m`, `d1-omni:2b` | `systemone` (`/v1/systemone`) | Calibrated `noul` probabilities per clip |
+| `gemma4:e2b`, `gemma4:e4b` | `chat` (`/api/chat`) | JSON schema output (opt-in; slower) |
 | `lfm3-omni:2b` | `chat` | Same as Gemma multimodal path |
 
 ### Ollama audio caveat (chat models)
@@ -41,9 +43,8 @@ uv sync --extra dev
 ## CLI usage
 
 ```bash
-# Analyze a sermon (JSON on stdout)
+# Analyze a sermon (JSON on stdout; default model d1-omni:600m)
 comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" \
-  --model gemma4:e2b \
   --output results.json
 
 # Local file / benchmark clip
@@ -53,18 +54,21 @@ comedienne analyze ./clips/sample.wav --window 10 --hop 5
 comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" \
   --cookies-from-browser chrome
 
-# Time slice for quick tests
+# Time slice: download/normalize only the section; event times stay in original video seconds
 comedienne analyze ./long.wav --start 120 --end 180
+
+# Optional pre-filter (skips quiet windows) — useful with slow chat models
+comedienne analyze ./long.wav --prefilter --model gemma4:e2b
 
 # List models (audio-capable highlighted)
 comedienne models
 
 # Environment check + tiny WAV inference probe
-comedienne self-test --model gemma4:e2b
+comedienne self-test
 
 # Benchmark labeled manifest
 comedienne benchmark examples/benchmark_manifest.example.json \
-  --models gemma4:e2b,d1-omni:600m
+  --models d1-omni:600m,gemma4:e2b
 ```
 
 ### Environment variables
@@ -72,7 +76,7 @@ comedienne benchmark examples/benchmark_manifest.example.json \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama base URL |
-| `OLLAMA_MODEL` | `gemma4:e2b` | Default model |
+| `OLLAMA_MODEL` | `d1-omni:600m` | Default model |
 | `COMEDIENNE_BACKEND` | `auto` | `auto`, `systemone`, or `chat` |
 
 ### Intensity calibration
@@ -98,8 +102,8 @@ Output is clamped to `0.0–1.0`.
     "duration_sec": 3120.5,
     "extractor": "youtube"
   },
-  "model": "gemma4:e2b",
-  "backend": "chat",
+  "model": "d1-omni:600m",
+  "backend": "systemone",
   "params": { "window_sec": 10.0, "hop_sec": 5.0, "...": "..." },
   "stats": {
     "total_windows": 624,

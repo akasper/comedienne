@@ -13,6 +13,28 @@ from comedienne.config import default_ollama_host
 DEFAULT_TIMEOUT = 300.0
 CONNECT_TIMEOUT = 10.0
 
+# Ollama 0.40+ /v1/systemone: questions map keyed by id; answers use answers[key]["noul"].
+SYSTEMONE_QUESTIONS: dict[str, dict[str, Any]] = {
+    "laughter": {
+        "type": "noul",
+        "instructions": (
+            "Listen for audience laughter in this clip from a live talk, sermon, or comedy set."
+        ),
+        "criteria": {
+            "true": "The clip contains audible audience laughter.",
+            "false": "There is no audience laughter (speech, silence, or music only).",
+        },
+    },
+    "applause": {
+        "type": "noul",
+        "instructions": "Listen for audience applause or clapping in this clip.",
+        "criteria": {
+            "true": "The clip contains audience applause or sustained clapping.",
+            "false": "There is no applause (speech, laughter without clapping, or silence).",
+        },
+    },
+}
+
 
 class OllamaClient:
     def __init__(self, host: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> None:
@@ -102,24 +124,8 @@ class OllamaClient:
         b64 = base64.b64encode(wav_bytes).decode("ascii")
         payload = {
             "model": model,
-            "input": [
-                {
-                    "type": "audio",
-                    "data": b64,
-                }
-            ],
-            "questions": [
-                {
-                    "id": "laughter",
-                    "prompt": "Does this clip contain audience laughter?",
-                    "type": "probability",
-                },
-                {
-                    "id": "applause",
-                    "prompt": "Does this clip contain audience applause?",
-                    "type": "probability",
-                },
-            ],
+            "images": [b64],
+            "questions": SYSTEMONE_QUESTIONS,
         }
         last_err: Exception | None = None
         for _ in range(retries + 1):
@@ -190,25 +196,44 @@ def _normalize_chat_result(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _systemone_answer_probability(answer: Any) -> float | None:
+    if isinstance(answer, dict):
+        if "noul" in answer:
+            return float(answer["noul"])
+        if "probability" in answer:
+            return float(answer["probability"])
+        return None
+    try:
+        return float(answer)
+    except (TypeError, ValueError):
+        return None
+
+
 def _normalize_systemone_result(data: dict[str, Any]) -> dict[str, Any]:
-    answers = data.get("answers") or data.get("results") or []
+    answers = data.get("answers") or data.get("results")
     probs: dict[str, float] = {}
     if isinstance(answers, dict):
         for k, v in answers.items():
-            if isinstance(v, dict) and "probability" in v:
-                probs[k] = float(v["probability"])
-            else:
-                probs[k] = float(v)
-    else:
+            p = _systemone_answer_probability(v)
+            if p is not None:
+                probs[str(k)] = p
+    elif isinstance(answers, list):
         for item in answers:
             if not isinstance(item, dict):
                 continue
             qid = item.get("id") or item.get("question_id")
-            val = item.get("probability", item.get("score", item.get("value")))
-            if qid and val is not None:
+            if not qid:
+                continue
+            val = _systemone_answer_probability(item) or item.get(
+                "score",
+                item.get("value"),
+            )
+            if val is not None:
                 probs[str(qid)] = float(val)
-    laugh_s = max(0.0, min(1.0, probs.get("laughter", 0.0)))
-    app_s = max(0.0, min(1.0, probs.get("applause", 0.0)))
+    if "laughter" not in probs or "applause" not in probs:
+        raise KeyError("systemone response missing laughter or applause probabilities")
+    laugh_s = max(0.0, min(1.0, probs["laughter"]))
+    app_s = max(0.0, min(1.0, probs["applause"]))
     return {
         "laughter_score": laugh_s,
         "applause_score": app_s,
@@ -220,18 +245,36 @@ def _normalize_systemone_result(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def is_audio_capable_model(name: str) -> bool:
+    """True when Ollama model is known to accept audio (systemone or multimodal chat)."""
+    from comedienne.config import KNOWN_AUDIO_MODELS
+
+    if not name:
+        return False
+    lower = name.lower()
+    if lower in KNOWN_AUDIO_MODELS or name in KNOWN_AUDIO_MODELS:
+        return True
+    base = lower.split(":")[0]
+    if base in {"lfm3", "lfm2"}:
+        return False
+    audio_bases = (
+        "d1-omni",
+        "lfm3-omni",
+        "lfm3-audio",
+        "gemma4",
+        "qwen2.5-omni",
+    )
+    return any(base == prefix or base.startswith(prefix + "-") for prefix in audio_bases)
+
+
 def list_installed_models(client: OllamaClient | None = None) -> list[dict[str, Any]]:
     client = client or OllamaClient()
     data = client.tags()
     models = []
-    from comedienne.config import KNOWN_AUDIO_MODELS
 
     for m in data.get("models") or []:
         name = m.get("name") or m.get("model") or ""
-        base = name.split(":")[0] if name else ""
-        audio_capable = any(
-            name == k or name.startswith(k.split(":")[0]) or base in k for k in KNOWN_AUDIO_MODELS
-        )
+        audio_capable = is_audio_capable_model(name)
         models.append(
             {
                 "name": name,

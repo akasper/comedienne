@@ -99,6 +99,8 @@ def ingest_url(
     *,
     cookies_from_browser: str | None = None,
     cookies_file: str | None = None,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
 ) -> tuple[Path, VideoInfo]:
     work_dir.mkdir(parents=True, exist_ok=True)
     out_tmpl = str(work_dir / "%(id)s.%(ext)s")
@@ -122,6 +124,10 @@ def ingest_url(
         cmd.extend(["--cookies-from-browser", cookies_from_browser])
     if cookies_file:
         cmd.extend(["--cookies", cookies_file])
+    if start_sec is not None or end_sec is not None:
+        s = start_sec if start_sec is not None else 0
+        e = end_sec if end_sec is not None else "inf"
+        cmd.extend(["--download-sections", f"*{s}-{e}"])
     cmd.append(url)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -196,15 +202,17 @@ def prepare_normalized_wav(
 
     if is_local_media(source):
         raw_path, info = ingest_local(source)
-        fp = source_fingerprint(source, raw_path)
+        fp = source_fingerprint(source, raw_path, start_sec=start_sec, end_sec=end_sec)
     else:
         raw_path, info = ingest_url(
             source,
             work,
             cookies_from_browser=cookies_from_browser,
             cookies_file=cookies_file,
+            start_sec=start_sec,
+            end_sec=end_sec,
         )
-        fp = source_fingerprint(source, None)
+        fp = source_fingerprint(source, None, start_sec=start_sec, end_sec=end_sec)
 
     if cache.has_normalized(fp):
         cached = cache.normalized_audio_path(fp)

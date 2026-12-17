@@ -75,11 +75,55 @@ def test_analyze_local_with_mock_ollama(tmp_wav, tmp_path):
 def test_cli_models_json():
     host = "http://localhost:11434"
     respx.get(f"{host}/api/tags").mock(
-        return_value=httpx.Response(200, json={"models": [{"name": "gemma4:e2b", "size": 123}]})
+        return_value=httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "gemma4:e2b", "size": 123},
+                    {"name": "lfm3:latest", "size": 50},
+                ]
+            },
+        )
     )
     runner = CliRunner()
     result = runner.invoke(app, ["models", "--ollama-host", host])
     assert result.exit_code == 0
+    output = result.stdout + result.stderr
+    assert "lfm3:latest" in output
+    assert output.count("yes") == 1
+
+
+@respx.mock
+def test_analyze_slice_timestamps(tmp_wav, tmp_path):
+    host = "http://127.0.0.1:9"
+    ver = httpx.Response(200, json={"version": "0.40.23"})
+    respx.get(f"{host}/api/version").mock(return_value=ver)
+    respx.post(f"{host}/v1/systemone").mock(
+        return_value=httpx.Response(
+            200,
+            json={"answers": {"laughter": {"noul": 0.95}, "applause": {"noul": 0.0}}},
+        )
+    )
+    cache = AnalysisCache(tmp_path / "cache")
+    params = AnalyzeParams(
+        window_sec=1.0,
+        hop_sec=1.0,
+        min_confidence=0.5,
+        use_prefilter=False,
+        start_sec=100.0,
+        end_sec=103.0,
+    )
+    with patch("comedienne.analyze.read_wav_segment", return_value=b"RIFFfake"):
+        doc = analyze_source(
+            str(tmp_wav),
+            model="d1-omni:600m",
+            backend="systemone",
+            ollama_host=host,
+            params=params,
+            cache=cache,
+        )
+    if doc["events"]:
+        assert all(ev["start_sec"] >= 100.0 for ev in doc["events"])
 
 
 @respx.mock

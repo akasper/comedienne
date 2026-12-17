@@ -12,7 +12,7 @@
           "intensity": 0.8
         }
       ],
-      "models": ["gemma4:e2b", "d1-omni:600m"]
+      "models": ["d1-omni:600m", "gemma4:e2b"]
     },
     {
       "source": "https://www.youtube.com/watch?v=EXAMPLE",
