@@ -30,6 +30,13 @@ def test_source_fingerprint_slice_differs(tmp_path: Path):
     assert full != sliced
 
 
+def test_source_fingerprint_url_slice_differs_from_full():
+    url = "https://example.com/v"
+    full_url = source_fingerprint(url, None)
+    sliced_url = source_fingerprint(url, None, start_sec=1.0, end_sec=2.0)
+    assert full_url != sliced_url
+
+
 def test_disabled_cache(tmp_path: Path):
     cache = AnalysisCache(tmp_path, enabled=False)
     key = "k"

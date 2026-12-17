@@ -123,8 +123,6 @@ def ingest_url(
     *,
     cookies_from_browser: str | None = None,
     cookies_file: str | None = None,
-    start_sec: float | None = None,
-    end_sec: float | None = None,
 ) -> tuple[Path, VideoInfo]:
     work_dir.mkdir(parents=True, exist_ok=True)
     out_tmpl = str(work_dir / "%(id)s.%(ext)s")
@@ -148,10 +146,6 @@ def ingest_url(
         cmd.extend(["--cookies-from-browser", cookies_from_browser])
     if cookies_file:
         cmd.extend(["--cookies", cookies_file])
-    if start_sec is not None or end_sec is not None:
-        s = start_sec if start_sec is not None else 0
-        e = end_sec if end_sec is not None else "inf"
-        cmd.extend(["--download-sections", f"*{s}-{e}"])
     cmd.append(url)
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -219,7 +213,7 @@ def prepare_normalized_wav(
     end_sec: float | None = None,
 ) -> tuple[Path, VideoInfo, str]:
     """Return (normalized_wav_path, video_info, fingerprint)."""
-    from comedienne.cache import AnalysisCache, source_fingerprint
+    from comedienne.cache import AnalysisCache, source_fingerprint, url_download_fingerprint
 
     assert isinstance(cache, AnalysisCache)
     work = Path(tempfile.mkdtemp(prefix="comedienne-dl-"))
@@ -228,20 +222,40 @@ def prepare_normalized_wav(
         raw_path, info = ingest_local(source)
         fp = source_fingerprint(source, raw_path, start_sec=start_sec, end_sec=end_sec)
     else:
-        raw_path, info = ingest_url(
-            source,
-            work,
-            cookies_from_browser=cookies_from_browser,
-            cookies_file=cookies_file,
-            start_sec=start_sec,
-            end_sec=end_sec,
-        )
+        dl_fp = url_download_fingerprint(source)
+        cached_raw = cache.find_raw_audio(dl_fp)
+        if cached_raw is not None:
+            raw_path = cached_raw
+            meta = cache.load_raw_metadata(dl_fp) or {}
+            info = VideoInfo(
+                url=str(meta.get("url") or source),
+                id=str(meta.get("id") or cached_raw.stem),
+                title=str(meta.get("title") or cached_raw.stem),
+                uploader=str(meta.get("uploader") or ""),
+                duration_sec=float(meta.get("duration_sec") or _duration_from_ffprobe(cached_raw)),
+                extractor=str(meta.get("extractor") or "generic"),
+                source_path=cached_raw,
+            )
+        else:
+            raw_path, info = ingest_url(
+                source,
+                work,
+                cookies_from_browser=cookies_from_browser,
+                cookies_file=cookies_file,
+            )
+            cache.store_raw_audio(
+                dl_fp,
+                raw_path,
+                {
+                    "url": info.url,
+                    "id": info.id,
+                    "title": info.title,
+                    "uploader": info.uploader,
+                    "duration_sec": info.duration_sec,
+                    "extractor": info.extractor,
+                },
+            )
         fp = source_fingerprint(source, None, start_sec=start_sec, end_sec=end_sec)
-
-    # yt-dlp --download-sections already trims URL downloads; ffmpeg must not re-seek.
-    url_already_sectioned = not is_local_media(source) and (
-        start_sec is not None or end_sec is not None
-    )
 
     if cache.has_normalized(fp):
         cached = cache.normalized_audio_path(fp)
@@ -251,10 +265,7 @@ def prepare_normalized_wav(
         return cached, info, fp
 
     norm_tmp = work / "normalized.wav"
-    if url_already_sectioned:
-        normalize_audio(raw_path, norm_tmp)
-    else:
-        normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
+    normalize_audio(raw_path, norm_tmp, start_sec=start_sec, end_sec=end_sec)
     assert_wav_has_samples(norm_tmp, context="normalize_audio")
     if info.duration_sec <= 0:
         probed = _duration_from_ffprobe(norm_tmp)
