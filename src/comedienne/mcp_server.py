@@ -39,6 +39,7 @@ def _build_mcp():
         start_sec: float | None = None,
         end_sec: float | None = None,
         ollama_host: str | None = None,
+        no_raw_cache: bool = False,
     ) -> dict:
         """Analyze a video URL or local path for laughter and applause events."""
         params = AnalyzeParams(
@@ -49,13 +50,18 @@ def _build_mcp():
             start_sec=start_sec,
             end_sec=end_sec,
         )
-        cache = AnalysisCache(default_cache_dir(), enabled=True)
+        cache = AnalysisCache(
+            default_cache_dir(),
+            enabled=True,
+            keep_raw_cache=not no_raw_cache,
+        )
         return analyze_source(
             url,
             model=model or default_model(),
             ollama_host=ollama_host or default_ollama_host(),
             params=params,
             cache=cache,
+            keep_raw_cache=not no_raw_cache,
             progress=lambda msg: logger.info(msg),
         )
 

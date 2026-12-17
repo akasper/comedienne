@@ -83,8 +83,15 @@ def normalized_wav_is_valid(path: Path) -> bool:
 
 
 class AnalysisCache:
-    def __init__(self, root: Path | None, *, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        root: Path | None,
+        *,
+        enabled: bool = True,
+        keep_raw_cache: bool = True,
+    ) -> None:
         self.enabled = enabled
+        self.keep_raw_cache = keep_raw_cache
         self.root = root or default_cache_dir()
         if self.enabled:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -92,11 +99,64 @@ class AnalysisCache:
         self._raw_dir = self.root / "raw"
         self._windows_dir = self.root / "windows"
 
+    @staticmethod
+    def _dir_stats(path: Path) -> dict[str, int]:
+        if not path.is_dir():
+            return {"files": 0, "bytes": 0}
+        files = 0
+        nbytes = 0
+        for child in path.iterdir():
+            if child.is_file():
+                files += 1
+                nbytes += child.stat().st_size
+        return {"files": files, "bytes": nbytes}
+
+    def cache_info(self) -> dict[str, Any]:
+        """Byte and file counts per cache subdirectory."""
+        raw = self._dir_stats(self._raw_dir)
+        audio = self._dir_stats(self._audio_dir)
+        windows = self._dir_stats(self._windows_dir)
+        total_bytes = raw["bytes"] + audio["bytes"] + windows["bytes"]
+        return {
+            "root": str(self.root),
+            "raw": raw,
+            "audio": audio,
+            "windows": windows,
+            "total_bytes": total_bytes,
+        }
+
+    def clear_cache(
+        self,
+        *,
+        raw_only: bool = False,
+        include_audio: bool = True,
+        include_windows: bool = True,
+    ) -> dict[str, int]:
+        """Remove cached files. Returns number of files removed per area."""
+        removed: dict[str, int] = {"raw": 0, "audio": 0, "windows": 0}
+
+        def _clear_dir(path: Path, key: str) -> None:
+            if not path.is_dir():
+                return
+            for child in path.iterdir():
+                if child.is_file():
+                    child.unlink(missing_ok=True)
+                    removed[key] += 1
+
+        _clear_dir(self._raw_dir, "raw")
+        if raw_only:
+            return removed
+        if include_audio:
+            _clear_dir(self._audio_dir, "audio")
+        if include_windows:
+            _clear_dir(self._windows_dir, "windows")
+        return removed
+
     def raw_audio_metadata_path(self, download_fp: str) -> Path:
         return self._raw_dir / f"{download_fp}.meta.json"
 
     def find_raw_audio(self, download_fp: str) -> Path | None:
-        if not self.enabled or not self._raw_dir.is_dir():
+        if not self.enabled or not self.keep_raw_cache or not self._raw_dir.is_dir():
             return None
         for path in self._raw_dir.glob(f"{download_fp}.*"):
             if path.suffix.lower() in {
@@ -112,7 +172,7 @@ class AnalysisCache:
         return None
 
     def store_raw_audio(self, download_fp: str, audio_path: Path, meta: dict[str, Any]) -> Path:
-        if not self.enabled:
+        if not self.enabled or not self.keep_raw_cache:
             return audio_path
         self._raw_dir.mkdir(parents=True, exist_ok=True)
         dest = self._raw_dir / f"{download_fp}{audio_path.suffix.lower()}"

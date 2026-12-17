@@ -110,6 +110,8 @@ def test_ingest_url_does_not_use_download_sections(mock_run: MagicMock, tmp_path
 
     def fake_run(cmd, **kwargs):
         assert "--download-sections" not in cmd
+        assert "--extract-audio" not in cmd
+        assert "--audio-format" not in cmd
         proc = MagicMock()
         proc.returncode = 0
         proc.stdout = f"{raw}\n"
@@ -124,12 +126,12 @@ def test_ingest_url_does_not_use_download_sections(mock_run: MagicMock, tmp_path
 
 @patch("comedienne.ingest.normalize_audio")
 @patch("comedienne.ingest.ingest_url")
-def test_url_raw_download_cached_across_slices(
+def test_url_raw_download_cached_as_compressed_across_slices(
     mock_ingest: MagicMock, mock_norm: MagicMock, tmp_path: Path
 ):
     cache = AnalysisCache(tmp_path / "cache")
-    raw = tmp_path / "raw.wav"
-    _write_wav(raw, 500.0)
+    raw = tmp_path / "raw.m4a"
+    raw.write_bytes(b"\x00" * 4096)
     mock_ingest.return_value = (raw, _video_info(duration=500.0))
 
     def fake_norm(
@@ -150,7 +152,10 @@ def test_url_raw_download_cached_across_slices(
 
     mock_ingest.assert_called_once()
     dl_fp = url_download_fingerprint(url)
-    assert cache.find_raw_audio(dl_fp) is not None
+    cached = cache.find_raw_audio(dl_fp)
+    assert cached is not None
+    assert cached.suffix == ".m4a"
+    assert cached.stat().st_size == 4096
 
 
 def test_empty_normalized_wav_not_cached(tmp_path: Path):

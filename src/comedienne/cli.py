@@ -18,12 +18,23 @@ from comedienne.config import AnalyzeParams, default_model, default_ollama_host
 from comedienne.ollama.client import list_installed_models
 from comedienne.self_test import run_self_test
 
+cache_app = typer.Typer(help="Inspect or clear on-disk analysis cache.", no_args_is_help=True)
+
 app = typer.Typer(
     name="comedienne",
     help="Extract laughter/applause timestamps from video URLs via local Ollama.",
     no_args_is_help=True,
 )
+app.add_typer(cache_app, name="cache")
 console = Console(stderr=True)
+
+
+def _human_bytes(n: int) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
+        n /= 1024
+    return f"{n:.1f} TiB"
 
 
 @app.callback()
@@ -75,6 +86,13 @@ def analyze_cmd(
         typer.Option("--cache-dir", help="Override cache directory."),
     ] = None,
     no_cache: Annotated[bool, typer.Option("--no-cache")] = False,
+    no_raw_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-raw-cache",
+            help="Do not persist yt-dlp downloads under cache/raw/ (temp files only).",
+        ),
+    ] = False,
     cookies_from_browser: Annotated[
         str | None,
         typer.Option("--cookies-from-browser"),
@@ -95,7 +113,11 @@ def analyze_cmd(
         start_sec=start,
         end_sec=end,
     )
-    cache = AnalysisCache(cache_dir or default_cache_dir(), enabled=not no_cache)
+    cache = AnalysisCache(
+        cache_dir or default_cache_dir(),
+        enabled=not no_cache,
+        keep_raw_cache=not no_raw_cache and not no_cache,
+    )
     host = ollama_host or default_ollama_host()
     mdl = model or default_model()
 
@@ -128,6 +150,48 @@ def analyze_cmd(
         console.print(f"Wrote {output}")
     else:
         typer.echo(text)
+
+
+@cache_app.command("info")
+def cache_info_cmd(
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option("--cache-dir", help="Override cache directory."),
+    ] = None,
+) -> None:
+    """Show cache directory sizes (raw downloads, normalized audio, window results)."""
+    cache = AnalysisCache(cache_dir or default_cache_dir(), enabled=True)
+    info = cache.cache_info()
+    table = Table(title=f"Cache at {info['root']}")
+    table.add_column("Area")
+    table.add_column("Files", justify="right")
+    table.add_column("Size", justify="right")
+    for area in ("raw", "audio", "windows"):
+        row = info[area]
+        table.add_row(area, str(row["files"]), _human_bytes(row["bytes"]))
+    table.add_row("total", "", _human_bytes(info["total_bytes"]), style="bold")
+    console.print(table)
+
+
+@cache_app.command("clear")
+def cache_clear_cmd(
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option("--cache-dir", help="Override cache directory."),
+    ] = None,
+    raw_only: Annotated[
+        bool,
+        typer.Option("--raw-only", help="Remove only cache/raw/ (compressed downloads)."),
+    ] = False,
+) -> None:
+    """Delete cached audio files (all areas by default)."""
+    cache = AnalysisCache(cache_dir or default_cache_dir(), enabled=True)
+    removed = cache.clear_cache(raw_only=raw_only)
+    scope = "raw" if raw_only else "raw, audio, and windows"
+    console.print(
+        f"Cleared {scope}: "
+        f"{removed['raw']} raw, {removed['audio']} audio, {removed['windows']} window files."
+    )
 
 
 @app.command("models")
