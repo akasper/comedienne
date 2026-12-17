@@ -1,2 +1,162 @@
-# comedienne
-Agent CLI and MCP server to extract laughter and applause timestamps and intensity scores (0.0-1.0) from YouTube videos using local Ollama models
+# Comedienne
+
+**Comedienne** is a Python CLI and [MCP](https://modelcontextprotocol.io/) server for AI agents. It takes a video URL (YouTube, Vimeo, or any `yt-dlp`-supported URL) or a local audio/video file and produces **timestamps** and **calibrated intensity scores** (`0.0–1.0`) for **laughter** and **applause**.
+
+All ML classification runs **strictly through [Ollama](https://ollama.com/)** on your machine. Optional **signal-processing pre-filtering** (RMS, spectral flatness) uses `numpy` / `scipy` only — no PyTorch, ONNX, or Hugging Face model downloads.
+
+## Requirements
+
+- Python 3.11+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org/) on `PATH`
+- Ollama (`OLLAMA_HOST`, default `http://localhost:11434`)
+- Recommended Ollama **≥ 0.40.13** for multimodal audio via chat
+
+### Recommended Ollama models
+
+| Model | Backend | Notes |
+|--------|---------|--------|
+| `d1-omni:600m`, `d1-omni:2b` | `systemone` (`/v1/systemone`) | Decision probabilities per clip |
+| `gemma4:e2b`, `gemma4:e4b` | `chat` (`/api/chat`) | JSON schema output |
+| `lfm3-omni:2b` | `chat` | Same as Gemma multimodal path |
+
+### Ollama audio caveat (chat models)
+
+For multimodal chat models, Ollama currently expects audio in the **`images`** field as base64 WAV — the `audio` field can be **silently ignored** in older builds ([ollama/ollama#19378](https://github.com/ollama/ollama/issues/19378)). Comedienne follows the working `images` encoding path. Run `comedienne self-test` to confirm your model actually processes audio.
+
+## Installation
+
+```bash
+# uv (recommended)
+uv tool install "git+https://github.com/akasper/comedienne.git"
+
+# pipx
+pipx install "git+https://github.com/akasper/comedienne.git"
+
+# development
+git clone https://github.com/akasper/comedienne.git
+cd comedienne
+uv sync --extra dev
+```
+
+## CLI usage
+
+```bash
+# Analyze a sermon (JSON on stdout)
+comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" \
+  --model gemma4:e2b \
+  --output results.json
+
+# Local file / benchmark clip
+comedienne analyze ./clips/sample.wav --window 10 --hop 5
+
+# YouTube with browser cookies (rate limits)
+comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" \
+  --cookies-from-browser chrome
+
+# Time slice for quick tests
+comedienne analyze ./long.wav --start 120 --end 180
+
+# List models (audio-capable highlighted)
+comedienne models
+
+# Environment check + tiny WAV inference probe
+comedienne self-test --model gemma4:e2b
+
+# Benchmark labeled manifest
+comedienne benchmark examples/benchmark_manifest.example.json \
+  --models gemma4:e2b,d1-omni:600m
+```
+
+### Environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OLLAMA_HOST` | `http://localhost:11434` | Ollama base URL |
+| `OLLAMA_MODEL` | `gemma4:e2b` | Default model |
+| `COMEDIENNE_BACKEND` | `auto` | `auto`, `systemone`, or `chat` |
+
+### Intensity calibration
+
+Final event intensity combines three terms (weights configurable in `AnalyzeParams.intensity_weights`):
+
+1. **Model score** — Ollama laughter/applause probability (`0–1`)
+2. **Relative loudness** — peak RMS in the event vs. the video baseline speaking level (dBFS), normalized (~12 dB → 1.0)
+3. **Duration** — longer reactions score slightly higher (saturates ~8 s)
+
+Output is clamped to `0.0–1.0`.
+
+## Output schema
+
+```json
+{
+  "schema_version": "1.0",
+  "video": {
+    "url": "...",
+    "id": "...",
+    "title": "...",
+    "uploader": "...",
+    "duration_sec": 3120.5,
+    "extractor": "youtube"
+  },
+  "model": "gemma4:e2b",
+  "backend": "chat",
+  "params": { "window_sec": 10.0, "hop_sec": 5.0, "...": "..." },
+  "stats": {
+    "total_windows": 624,
+    "prefiltered_windows": 118,
+    "elapsed_sec": 412.3
+  },
+  "events": [
+    {
+      "type": "laughter",
+      "start_sec": 412.3,
+      "end_sec": 417.8,
+      "duration_sec": 5.5,
+      "intensity": 0.74,
+      "confidence": 0.88,
+      "relative_db": 4.2,
+      "notes": "congregation laughter"
+    }
+  ]
+}
+```
+
+## MCP server (agents)
+
+Stdio MCP server — logs go to **stderr** only.
+
+```json
+{
+  "mcpServers": {
+    "comedienne": {
+      "command": "comedienne-mcp"
+    }
+  }
+}
+```
+
+Tools:
+
+- `analyze_video(url, model?, min_confidence?, window_sec?, hop_sec?, use_prefilter?, start_sec?, end_sec?)`
+- `list_models(ollama_host?)`
+- `self_test(model?, ollama_host?)`
+
+## Caching & resume
+
+Normalized 16 kHz mono WAV and per-window Ollama results are cached under the platform cache dir (override with `--cache-dir`). Keys include source fingerprint, model, window/hop, and backend — interrupted long runs resume without redoing finished windows.
+
+## Benchmark manifest
+
+See `examples/benchmark_manifest.example.json`. Each item has a `source` (URL or path) and `labels` with `type`, `start_sec`, `end_sec`, and optional `intensity`. The benchmark reports precision/recall/F1 (IoU ≥ 0.3), intensity MAE/correlation, and per-window latency estimates.
+
+## Development
+
+```bash
+uv sync --extra dev
+ruff check src tests
+pytest
+```
+
+## License
+
+MIT

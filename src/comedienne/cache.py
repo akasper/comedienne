@@ -1,0 +1,109 @@
+"""Resumable on-disk cache for normalized audio and per-window classifications."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+from platformdirs import user_cache_dir
+
+CACHE_SCHEMA = "1"
+
+
+def default_cache_dir() -> Path:
+    return Path(user_cache_dir("comedienne", appauthor="akasper"))
+
+
+def _sha256_file(path: Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            block = f.read(chunk)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
+
+def source_fingerprint(source: str, path: Path | None) -> str:
+    if path and path.is_file():
+        stat = path.stat()
+        payload = f"file:{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+    else:
+        payload = f"url:{source}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def window_cache_key(
+    fingerprint: str,
+    model: str,
+    window_sec: float,
+    hop_sec: float,
+    start: float,
+    end: float,
+    backend: str,
+) -> str:
+    raw = f"{fingerprint}|{model}|{backend}|{window_sec}|{hop_sec}|{start:.3f}|{end:.3f}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+class AnalysisCache:
+    def __init__(self, root: Path | None, *, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self.root = root or default_cache_dir()
+        if self.enabled:
+            self.root.mkdir(parents=True, exist_ok=True)
+        self._audio_dir = self.root / "audio"
+        self._windows_dir = self.root / "windows"
+
+    def normalized_audio_path(self, fingerprint: str) -> Path:
+        return self._audio_dir / f"{fingerprint}.wav"
+
+    def metadata_path(self, fingerprint: str) -> Path:
+        return self._audio_dir / f"{fingerprint}.meta.json"
+
+    def has_normalized(self, fingerprint: str) -> bool:
+        p = self.normalized_audio_path(fingerprint)
+        return p.is_file() and p.stat().st_size > 0
+
+    def load_metadata(self, fingerprint: str) -> dict[str, Any] | None:
+        mp = self.metadata_path(fingerprint)
+        if not mp.is_file():
+            return None
+        return json.loads(mp.read_text())
+
+    def save_metadata(self, fingerprint: str, meta: dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        self._audio_dir.mkdir(parents=True, exist_ok=True)
+        self.metadata_path(fingerprint).write_text(json.dumps(meta, indent=2, sort_keys=True))
+
+    def store_normalized(self, fingerprint: str, wav_path: Path) -> Path:
+        dest = self.normalized_audio_path(fingerprint)
+        if not self.enabled:
+            return wav_path
+        self._audio_dir.mkdir(parents=True, exist_ok=True)
+        if wav_path.resolve() != dest.resolve():
+            shutil.copy2(wav_path, dest)
+        return dest
+
+    def get_window_result(self, key: str) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        p = self._windows_dir / f"{key}.json"
+        if not p.is_file():
+            return None
+        data = json.loads(p.read_text())
+        if data.get("schema") != CACHE_SCHEMA:
+            return None
+        return data.get("result")
+
+    def set_window_result(self, key: str, result: dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        self._windows_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"schema": CACHE_SCHEMA, "result": result}
+        (self._windows_dir / f"{key}.json").write_text(json.dumps(payload, sort_keys=True))

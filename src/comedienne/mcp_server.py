@@ -1,0 +1,84 @@
+"""FastMCP stdio server exposing comedienne tools."""
+
+from __future__ import annotations
+
+import logging
+import sys
+
+from comedienne.analyze import analyze_source
+from comedienne.cache import AnalysisCache, default_cache_dir
+from comedienne.config import AnalyzeParams, default_model, default_ollama_host
+from comedienne.ollama.client import list_installed_models
+from comedienne.self_test import run_self_test
+
+# All logging to stderr — stdout is reserved for MCP JSON-RPC.
+logging.basicConfig(
+    level=logging.INFO,
+    stream=sys.stderr,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("comedienne.mcp")
+
+
+def _build_mcp():
+    try:
+        from fastmcp import FastMCP
+    except ImportError as e:
+        raise SystemExit("fastmcp is required for comedienne-mcp") from e
+
+    mcp = FastMCP("comedienne")
+
+    @mcp.tool()
+    def analyze_video(
+        url: str,
+        model: str | None = None,
+        min_confidence: float = 0.5,
+        window_sec: float = 10.0,
+        hop_sec: float = 5.0,
+        use_prefilter: bool = True,
+        start_sec: float | None = None,
+        end_sec: float | None = None,
+        ollama_host: str | None = None,
+    ) -> dict:
+        """Analyze a video URL or local path for laughter and applause events."""
+        params = AnalyzeParams(
+            window_sec=window_sec,
+            hop_sec=hop_sec,
+            min_confidence=min_confidence,
+            use_prefilter=use_prefilter,
+            start_sec=start_sec,
+            end_sec=end_sec,
+        )
+        cache = AnalysisCache(default_cache_dir(), enabled=True)
+        return analyze_source(
+            url,
+            model=model or default_model(),
+            ollama_host=ollama_host or default_ollama_host(),
+            params=params,
+            cache=cache,
+            progress=lambda msg: logger.info(msg),
+        )
+
+    @mcp.tool()
+    def list_models(ollama_host: str | None = None) -> list:
+        """List installed Ollama models with audio-capability hints."""
+        from comedienne.ollama.client import OllamaClient
+
+        client = OllamaClient(ollama_host)
+        return list_installed_models(client)
+
+    @mcp.tool()
+    def self_test(model: str | None = None, ollama_host: str | None = None) -> dict:
+        """Verify dependencies and Ollama audio inference."""
+        return run_self_test(model=model, ollama_host=ollama_host)
+
+    return mcp
+
+
+def main() -> None:
+    mcp = _build_mcp()
+    mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()
