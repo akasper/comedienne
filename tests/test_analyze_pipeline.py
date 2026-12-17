@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import httpx
+import respx
+from typer.testing import CliRunner
+
+from comedienne.analyze import analyze_source
+from comedienne.cache import AnalysisCache
+from comedienne.cli import app
+from comedienne.config import AnalyzeParams
+
+
+@respx.mock
+def test_analyze_local_with_mock_ollama(tmp_wav, tmp_path):
+    host = "http://127.0.0.1:9"
+    ver = httpx.Response(200, json={"version": "0.40.13"})
+    respx.get(f"{host}/api/version").mock(return_value=ver)
+
+    chat_response = {
+        "laughter_score": 0.9,
+        "applause_score": 0.0,
+        "laughter_present": True,
+        "applause_present": False,
+        "notes": "congregation laughter",
+    }
+
+    def chat_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"message": {"content": json.dumps(chat_response)}},
+        )
+
+    respx.post(f"{host}/api/chat").mock(side_effect=chat_handler)
+
+    cache = AnalysisCache(tmp_path / "cache")
+    params = AnalyzeParams(
+        window_sec=1.0,
+        hop_sec=1.0,
+        min_confidence=0.5,
+        use_prefilter=False,
+        start_sec=0,
+        end_sec=3,
+    )
+    with patch("comedienne.analyze.read_wav_segment", return_value=b"RIFFfake"):
+        doc = analyze_source(
+            str(tmp_wav),
+            model="gemma4:e2b",
+            backend="chat",
+            ollama_host=host,
+            params=params,
+            cache=cache,
+        )
+    assert doc["schema_version"] == "1.0"
+    assert doc["backend"] == "chat"
+    assert doc["stats"]["total_windows"] >= 2
+    # Resume: second run should not require new HTTP if cache warm
+    calls_before = len(respx.calls)
+    with patch("comedienne.analyze.read_wav_segment", return_value=b"RIFFfake"):
+        doc2 = analyze_source(
+            str(tmp_wav),
+            model="gemma4:e2b",
+            backend="chat",
+            ollama_host=host,
+            params=params,
+            cache=cache,
+        )
+    assert doc2["events"] == doc["events"]
+    assert len(respx.calls) == calls_before
+
+
+@respx.mock
+def test_cli_models_json():
+    host = "http://localhost:11434"
+    respx.get(f"{host}/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": [{"name": "gemma4:e2b", "size": 123}]})
+    )
+    runner = CliRunner()
+    result = runner.invoke(app, ["models", "--ollama-host", host])
+    assert result.exit_code == 0
+
+
+@respx.mock
+def test_self_test_mocked():
+    host = "http://ollama.local"
+    ver = httpx.Response(200, json={"version": "0.40.13"})
+    respx.get(f"{host}/api/version").mock(return_value=ver)
+    respx.post(f"{host}/api/chat").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "laughter_score": 0.1,
+                            "applause_score": 0.1,
+                            "laughter_present": False,
+                            "applause_present": False,
+                        }
+                    )
+                }
+            },
+        )
+    )
+    from comedienne.self_test import run_self_test
+
+    report = run_self_test(model="gemma4:e2b", ollama_host=host)
+    assert "ollama_audio" in report["checks"]

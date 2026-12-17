@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "description": "Example benchmark manifest — replace sources with local clips or URL time slices.",
+  "items": [
+    {
+      "source": "/path/to/clip_laughter.wav",
+      "labels": [
+        {
+          "type": "laughter",
+          "start_sec": 2.0,
+          "end_sec": 7.5,
+          "intensity": 0.8
+        }
+      ],
+      "models": ["gemma4:e2b", "d1-omni:600m"]
+    },
+    {
+      "source": "https://www.youtube.com/watch?v=EXAMPLE",
+      "labels": [
+        {
+          "type": "applause",
+          "start_sec": 120.0,
+          "end_sec": 125.0,
+          "intensity": 0.65
+        }
+      ]
+    }
+  ]
+}

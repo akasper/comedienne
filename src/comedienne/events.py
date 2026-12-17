@@ -1,0 +1,123 @@
+"""Merge window hits into events; build output JSON."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from comedienne.config import AnalyzeParams
+from comedienne.signal import (
+    AudioEnvelope,
+    combine_intensity,
+    refine_event_bounds,
+    relative_db_at,
+)
+
+EventType = Literal["laughter", "applause"]
+
+
+@dataclass
+class WindowHit:
+    event_type: EventType
+    start_sec: float
+    end_sec: float
+    model_score: float
+    confidence: float
+    notes: str = ""
+
+
+def merge_window_hits(
+    hits: list[WindowHit],
+    envelope: AudioEnvelope,
+    *,
+    merge_gap_sec: float = 2.0,
+    min_confidence: float = 0.5,
+    intensity_weights: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    by_type: dict[EventType, list[WindowHit]] = {"laughter": [], "applause": []}
+    for h in hits:
+        if h.confidence < min_confidence and h.model_score < min_confidence:
+            continue
+        by_type[h.event_type].append(h)
+
+    events: list[dict[str, Any]] = []
+    for etype, group in by_type.items():
+        if not group:
+            continue
+        group.sort(key=lambda x: x.start_sec)
+        merged: list[WindowHit] = [group[0]]
+        for h in group[1:]:
+            last = merged[-1]
+            if h.start_sec <= last.end_sec + merge_gap_sec:
+                merged[-1] = WindowHit(
+                    event_type=etype,
+                    start_sec=last.start_sec,
+                    end_sec=max(last.end_sec, h.end_sec),
+                    model_score=max(last.model_score, h.model_score),
+                    confidence=max(last.confidence, h.confidence),
+                    notes=last.notes or h.notes,
+                )
+            else:
+                merged.append(h)
+
+        for m in merged:
+            rs, re = refine_event_bounds(envelope, m.start_sec, m.end_sec)
+            dur = max(0.1, re - rs)
+            rel_db = relative_db_at(envelope, rs, re)
+            intensity = combine_intensity(
+                m.model_score,
+                rel_db,
+                dur,
+                weights=intensity_weights,
+            )
+            conf = float(max(0.0, min(1.0, m.confidence)))
+            events.append(
+                {
+                    "type": etype,
+                    "start_sec": round(rs, 2),
+                    "end_sec": round(re, 2),
+                    "duration_sec": round(dur, 2),
+                    "intensity": round(intensity, 3),
+                    "confidence": round(conf, 3),
+                    "relative_db": round(rel_db, 2),
+                    "notes": m.notes,
+                }
+            )
+
+    events.sort(key=lambda e: (e["start_sec"], e["type"]))
+    return events
+
+
+def build_output_document(
+    *,
+    video: dict[str, Any],
+    model: str,
+    backend: str,
+    params: AnalyzeParams,
+    stats: dict[str, Any],
+    events: list[dict[str, Any]],
+    ollama_host: str,
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    param_blob = {
+        "window_sec": params.window_sec,
+        "hop_sec": params.hop_sec,
+        "min_confidence": params.min_confidence,
+        "use_prefilter": params.use_prefilter,
+        "start_sec": params.start_sec,
+        "end_sec": params.end_sec,
+        "merge_gap_sec": params.merge_gap_sec,
+        "intensity_weights": params.intensity_weights,
+        "ollama_host": ollama_host,
+    }
+    if extra_params:
+        param_blob.update(extra_params)
+    return {
+        "schema_version": "1.0",
+        "video": video,
+        "model": model,
+        "backend": backend,
+        "params": param_blob,
+        "stats": stats,
+        "events": events,
+    }

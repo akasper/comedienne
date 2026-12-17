@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from comedienne.cache import AnalysisCache, source_fingerprint, window_cache_key
+
+
+def test_window_cache_roundtrip(tmp_path: Path):
+    cache = AnalysisCache(tmp_path)
+    key = window_cache_key("fp", "m", 10, 5, 0, 10, "chat")
+    assert cache.get_window_result(key) is None
+    cache.set_window_result(key, {"laughter_score": 0.9})
+    got = cache.get_window_result(key)
+    assert got["laughter_score"] == 0.9
+
+
+def test_source_fingerprint_file(tmp_path: Path):
+    p = tmp_path / "a.wav"
+    p.write_bytes(b"x" * 100)
+    fp1 = source_fingerprint(str(p), p)
+    fp2 = source_fingerprint(str(p), p)
+    assert fp1 == fp2
+
+
+def test_disabled_cache(tmp_path: Path):
+    cache = AnalysisCache(tmp_path, enabled=False)
+    key = "k"
+    cache.set_window_result(key, {"a": 1})
+    assert cache.get_window_result(key) is None

@@ -1,0 +1,64 @@
+[project]
+name = "comedienne"
+version = "1.0.0"
+description = "CLI and MCP server: laughter/applause timestamps from video URLs via local Ollama audio models"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "akasper" }]
+keywords = ["ollama", "mcp", "audio", "laughter", "applause", "yt-dlp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+dependencies = [
+    "httpx>=0.27.0",
+    "numpy>=1.26.0",
+    "scipy>=1.11.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "fastmcp>=2.0.0",
+    "platformdirs>=4.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.6.0",
+    "respx>=0.21.0",
+]
+
+[project.scripts]
+comedienne = "comedienne.cli:app"
+comedienne-mcp = "comedienne.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/comedienne"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/comedienne", "tests", "examples", "README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
