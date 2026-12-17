@@ -2,7 +2,9 @@
 
 **Comedienne** is a Python CLI and [MCP](https://modelcontextprotocol.io/) server for AI agents. It takes a video URL (YouTube, Vimeo, or any `yt-dlp`-supported URL) or a local audio/video file and produces **timestamps** and **calibrated intensity scores** (`0.0–1.0`) for **laughter** and **applause**.
 
-All ML classification runs **strictly through [Ollama](https://ollama.com/)** on your machine. Optional **signal-processing pre-filtering** (RMS, spectral flatness) uses `numpy` / `scipy` only — no PyTorch, ONNX, or Hugging Face model downloads. Pre-filtering is **off by default** so fast `systemone` models scan every window; turn it on with `--prefilter` when using slower chat models to skip steady speech.
+All ML classification runs **strictly through [Ollama](https://ollama.com/)** on your machine. Optional **signal-processing pre-filtering** (RMS, spectral flatness) uses `numpy` / `scipy` only. Optional **target-speaker scanning** uses CPU-only `sherpa-onnx` speaker embeddings (`pip install 'comedienne[speaker]'`) to skip other speakers/music before Ollama runs. Pre-filtering is **off by default** so fast `systemone` models scan every window; turn it on with `--prefilter` when using slower chat models to skip steady speech.
+
+**Chapter flags:** `--chapter` requires chapter metadata; if nothing matches (or the video has no chapters), analysis fails with a clear error. `--skip-chapter` on a video with no chapters logs a note in output metadata and analyzes the full video. Chapter ranges compose with `--start` / `--end` by intersection. Event timestamps always refer to the original video timeline.
 
 ## Requirements
 
@@ -56,6 +58,17 @@ comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" \
 
 # Time slice: download/normalize only the section; event times stay in original video seconds
 comedienne analyze ./long.wav --start 120 --end 180
+
+# Chapter targeting (yt-dlp metadata; no download for `chapters` subcommand)
+comedienne chapters "https://www.youtube.com/watch?v=VIDEO_ID"
+comedienne analyze "https://www.youtube.com/watch?v=VIDEO_ID" --chapter sermon --chapter q-a
+
+# Skip intros/music chapters, then analyze the rest
+comedienne analyze ./service.mp4 --skip-chapter worship --skip-chapter announcements
+
+# Target-speaker pre-scan (optional: pip install 'comedienne[speaker]')
+comedienne analyze ./sermon.mp4 --speaker-ref ./dr_george.wav --speaker-threshold 0.55
+comedienne analyze ./sermon.mp4 --speaker-ref-range 12:10-12:40 --speaker-pad 15
 
 # Optional pre-filter (skips quiet windows) — useful with slow chat models
 comedienne analyze ./long.wav --prefilter --model gemma4:e2b
@@ -149,7 +162,8 @@ Stdio MCP server — logs go to **stderr** only.
 
 Tools:
 
-- `analyze_video(url, model?, min_confidence?, window_sec?, hop_sec?, use_prefilter?, start_sec?, end_sec?, no_raw_cache?)`
+- `analyze_video(url, model?, min_confidence?, window_sec?, hop_sec?, use_prefilter?, start_sec?, end_sec?, no_raw_cache?, chapters?, skip_chapters?, speaker_ref?, speaker_ref_range?, speaker_threshold?, speaker_pad_trailing?, speaker_stride?)`
+- `list_chapters(url)` — chapter metadata without downloading audio
 - `list_models(ollama_host?)`
 - `self_test(model?, ollama_host?)`
 

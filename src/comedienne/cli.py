@@ -14,6 +14,7 @@ from comedienne import __version__
 from comedienne.analyze import analyze_source
 from comedienne.benchmark import format_benchmark_table, run_benchmark
 from comedienne.cache import AnalysisCache, default_cache_dir
+from comedienne.chapters import build_chapters_document, fetch_media_info
 from comedienne.config import AnalyzeParams, default_model, default_ollama_host
 from comedienne.ollama.client import list_installed_models
 from comedienne.self_test import run_self_test
@@ -103,8 +104,50 @@ def analyze_cmd(
     ] = None,
     start: Annotated[float | None, typer.Option("--start")] = None,
     end: Annotated[float | None, typer.Option("--end")] = None,
+    chapter: Annotated[
+        list[str],
+        typer.Option(
+            "--chapter",
+            help="Analyze only chapters whose title contains this text (repeatable).",
+        ),
+    ] = None,
+    skip_chapter: Annotated[
+        list[str],
+        typer.Option(
+            "--skip-chapter",
+            help="Exclude chapters whose title contains this text (repeatable).",
+        ),
+    ] = None,
+    speaker_ref: Annotated[
+        str | None,
+        typer.Option(
+            "--speaker-ref",
+            help="WAV/MP3/M4A enrollment clip for target-speaker scanning (optional extra).",
+        ),
+    ] = None,
+    speaker_ref_range: Annotated[
+        str | None,
+        typer.Option(
+            "--speaker-ref-range",
+            help="Enroll speaker from source timestamps (e.g. 45:00-45:30).",
+        ),
+    ] = None,
+    speaker_threshold: Annotated[float, typer.Option("--speaker-threshold")] = 0.55,
+    speaker_pad: Annotated[
+        float | None,
+        typer.Option(
+            "--speaker-pad",
+            help="Trailing pad in seconds after matched speech (default 15; leading pad 2s).",
+        ),
+    ] = None,
+    speaker_stride: Annotated[float, typer.Option("--speaker-stride")] = 7.5,
 ) -> None:
     """Analyze a video or file for laughter and applause events."""
+    if skip_chapter is None:
+        skip_chapter = []
+    if chapter is None:
+        chapter = []
+    pad_trailing = 15.0 if speaker_pad is None else speaker_pad
     params = AnalyzeParams(
         window_sec=window,
         hop_sec=hop,
@@ -112,6 +155,13 @@ def analyze_cmd(
         use_prefilter=prefilter,
         start_sec=start,
         end_sec=end,
+        chapter_patterns=list(chapter),
+        skip_chapter_patterns=list(skip_chapter),
+        speaker_ref=speaker_ref,
+        speaker_ref_range=speaker_ref_range,
+        speaker_threshold=speaker_threshold,
+        speaker_pad_trailing=pad_trailing,
+        speaker_stride=speaker_stride,
     )
     cache = AnalysisCache(
         cache_dir or default_cache_dir(),
@@ -144,6 +194,50 @@ def analyze_cmd(
         console.print(f"[red]Analyze failed:[/red] {e}")
         raise typer.Exit(1) from e
 
+    targeting = doc.get("stats", {}).get("targeting")
+    if targeting:
+        console.print(
+            "Targeting: "
+            f"analyzed {targeting.get('analyzed_duration_sec', '?')}s / "
+            f"{targeting.get('full_duration_sec', '?')}s video "
+            f"({targeting.get('skipped_pct', 0)}% skipped)"
+        )
+
+    text = json.dumps(doc, indent=2, sort_keys=False)
+    if output:
+        output.write_text(text)
+        console.print(f"Wrote {output}")
+    else:
+        typer.echo(text)
+
+
+@app.command("chapters")
+def chapters_cmd(
+    source: Annotated[str, typer.Argument(help="YouTube/Vimeo URL or local media path.")],
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write JSON to file instead of stdout."),
+    ] = None,
+    cookies_from_browser: Annotated[
+        str | None,
+        typer.Option("--cookies-from-browser"),
+    ] = None,
+    cookies: Annotated[
+        Path | None,
+        typer.Option("--cookies", help="Netscape cookies file for yt-dlp."),
+    ] = None,
+) -> None:
+    """List video chapters from yt-dlp metadata (no audio download)."""
+    try:
+        info, chapters = fetch_media_info(
+            source,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=str(cookies) if cookies else None,
+        )
+    except Exception as e:
+        console.print(f"[red]Chapter lookup failed:[/red] {e}")
+        raise typer.Exit(1) from e
+    doc = build_chapters_document(info, chapters, source=source)
     text = json.dumps(doc, indent=2, sort_keys=False)
     if output:
         output.write_text(text)

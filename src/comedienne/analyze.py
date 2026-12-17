@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
-from comedienne.cache import AnalysisCache, window_cache_key
+from comedienne.cache import AnalysisCache, default_cache_dir, window_cache_key
 from comedienne.config import AnalyzeParams, resolve_backend
 from comedienne.events import WindowHit, build_output_document, merge_window_hits
 from comedienne.ingest import VideoInfo, prepare_normalized_wav
@@ -17,6 +17,11 @@ from comedienne.signal import (
     compute_envelope_from_wav,
     prefilter_candidate_regions,
     windows_for_analysis,
+)
+from comedienne.targeting import (
+    apply_speaker_targeting,
+    regions_for_analysis,
+    resolve_targeting,
 )
 
 ProgressFn = Callable[[str], None]
@@ -27,6 +32,15 @@ def _log_progress(msg: str, progress: ProgressFn | None) -> None:
         progress(msg)
     else:
         print(msg, file=sys.stderr)
+
+
+def _uses_targeting(params: AnalyzeParams) -> bool:
+    return bool(
+        params.chapter_patterns
+        or params.skip_chapter_patterns
+        or params.speaker_ref
+        or params.speaker_ref_range
+    )
 
 
 def analyze_source(
@@ -55,28 +69,60 @@ def analyze_source(
     resolved = resolve_backend(backend, model)  # type: ignore[arg-type]
 
     t0 = time.perf_counter()
+    plan = None
+    norm_start = params.start_sec
+    norm_end = params.end_sec
     time_offset = params.start_sec or 0.0
+    targeting_stats: dict[str, Any] = {}
+
+    if _uses_targeting(params):
+        plan = resolve_targeting(
+            source,
+            params,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=cookies_file,
+        )
+        norm_start = plan.normalize_start
+        norm_end = plan.normalize_end
+        time_offset = plan.time_offset
+
     wav_path, info, fingerprint = prepare_normalized_wav(
         source,
         cache,
         cookies_from_browser=cookies_from_browser,
         cookies_file=cookies_file,
-        start_sec=params.start_sec,
-        end_sec=params.end_sec,
+        start_sec=norm_start,
+        end_sec=norm_end,
     )
+
+    if plan is not None:
+        plan.source_media_path = info.source_path or plan.source_media_path
+        plan.metadata["full_duration_sec"] = info.duration_sec
+        if params.speaker_ref or params.speaker_ref_range:
+            _log_progress("Scanning for target speaker segments…", progress)
+            cache_root = cache.root if cache.root else default_cache_dir()
+            plan = apply_speaker_targeting(
+                plan,
+                params,
+                wav_path=wav_path,
+                cache_root=cache_root,
+            )
+
     envelope = compute_envelope_from_wav(wav_path)
     sliced_duration = envelope.duration_sec()
     full_duration = info.duration_sec or sliced_duration
-    if params.start_sec is not None or params.end_sec is not None:
-        clip_end = params.end_sec if params.end_sec is not None else full_duration
+    if norm_start is not None or norm_end is not None:
+        clip_end = norm_end if norm_end is not None else full_duration
         analysis_duration = max(0.0, clip_end - time_offset)
     else:
         analysis_duration = sliced_duration
     analysis_duration = min(analysis_duration, sliced_duration)
 
-    regions = None
-    if params.use_prefilter:
-        regions = prefilter_candidate_regions(envelope)
+    window_regions = None
+    if plan is not None:
+        window_regions, targeting_stats = regions_for_analysis(envelope, plan, params)
+    elif params.use_prefilter:
+        window_regions = prefilter_candidate_regions(envelope)
 
     all_windows = windows_for_analysis(
         analysis_duration,
@@ -90,7 +136,7 @@ def analyze_source(
         analysis_duration,
         params.window_sec,
         params.hop_sec,
-        regions if params.use_prefilter else None,
+        window_regions,
         None,
         None,
     )
@@ -98,7 +144,8 @@ def analyze_source(
     prefiltered_windows = len(windows)
 
     _log_progress(
-        f"Analyzing {info.title[:60]} — {total_windows} windows ({resolved} backend)",
+        f"Analyzing {info.title[:60]} — {prefiltered_windows}/{total_windows} windows "
+        f"({resolved} backend)",
         progress,
     )
 
@@ -152,8 +199,8 @@ def analyze_source(
                 )
             )
 
-        if (i + 1) % 20 == 0 or i + 1 == total_windows:
-            _log_progress(f"  windows {i + 1}/{total_windows}", progress)
+        if (i + 1) % 20 == 0 or i + 1 == len(windows):
+            _log_progress(f"  windows {i + 1}/{len(windows)}", progress)
 
     events = merge_window_hits(
         hits,
@@ -165,11 +212,13 @@ def analyze_source(
     )
 
     elapsed = time.perf_counter() - t0
-    stats = {
+    stats: dict[str, Any] = {
         "total_windows": total_windows,
         "prefiltered_windows": prefiltered_windows,
         "elapsed_sec": round(elapsed, 2),
     }
+    if targeting_stats:
+        stats.update(targeting_stats)
 
     video: dict[str, Any] = {
         "url": info.url,
@@ -179,8 +228,8 @@ def analyze_source(
         "duration_sec": round(full_duration, 2),
         "extractor": info.extractor,
     }
-    if params.start_sec is not None or params.end_sec is not None:
-        slice_end = params.end_sec if params.end_sec is not None else full_duration
+    if norm_start is not None or norm_end is not None:
+        slice_end = norm_end if norm_end is not None else full_duration
         video["analysis_slice_sec"] = {
             "start": round(time_offset, 2),
             "end": round(slice_end, 2),

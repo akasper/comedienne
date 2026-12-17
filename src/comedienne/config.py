@@ -51,6 +51,14 @@ class AnalyzeParams:
     start_sec: float | None = None
     end_sec: float | None = None
     merge_gap_sec: float = 2.0
+    chapter_patterns: list[str] = field(default_factory=list)
+    skip_chapter_patterns: list[str] = field(default_factory=list)
+    speaker_ref: str | None = None
+    speaker_ref_range: str | None = None
+    speaker_threshold: float = 0.55
+    speaker_pad_leading: float = 2.0
+    speaker_pad_trailing: float = 15.0
+    speaker_stride: float = 7.5
     intensity_weights: dict[str, float] = field(
         default_factory=lambda: {
             "model": 0.55,
