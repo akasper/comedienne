@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from comedienne.config import AnalyzeParams
@@ -24,6 +25,7 @@ class WindowHit:
     model_score: float
     confidence: float
     notes: str = ""
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 def merge_window_hits(
@@ -33,11 +35,19 @@ def merge_window_hits(
     envelope_time_offset: float = 0.0,
     merge_gap_sec: float = 2.0,
     min_confidence: float = 0.5,
+    min_applause_confidence: float | None = None,
     intensity_weights: dict[str, float] | None = None,
+    model_intensity_scale: Callable[[float, EventType], float] | None = None,
 ) -> list[dict[str, Any]]:
     by_type: dict[EventType, list[WindowHit]] = {"laughter": [], "applause": []}
+    app_thr = min_applause_confidence if min_applause_confidence is not None else min_confidence
+
+    def _passes(hit: WindowHit) -> bool:
+        thr = app_thr if hit.event_type == "applause" else min_confidence
+        return hit.confidence >= thr or hit.model_score >= thr
+
     for h in hits:
-        if h.confidence < min_confidence and h.model_score < min_confidence:
+        if not _passes(h):
             continue
         by_type[h.event_type].append(h)
 
@@ -70,25 +80,30 @@ def merge_window_hits(
             re = re_rel + envelope_time_offset
             dur = max(0.1, re - rs)
             rel_db = relative_db_at(envelope, rs_rel, re_rel)
+            model_for_intensity = m.model_score
+            if model_intensity_scale is not None:
+                model_for_intensity = model_intensity_scale(m.model_score, etype)
             intensity = combine_intensity(
-                m.model_score,
+                model_for_intensity,
                 rel_db,
                 dur,
                 weights=intensity_weights,
             )
             conf = float(max(0.0, min(1.0, m.confidence)))
-            events.append(
-                {
-                    "type": etype,
-                    "start_sec": round(rs, 2),
-                    "end_sec": round(re, 2),
-                    "duration_sec": round(dur, 2),
-                    "intensity": round(intensity, 3),
-                    "confidence": round(conf, 3),
-                    "relative_db": round(rel_db, 2),
-                    "notes": m.notes,
-                }
-            )
+            ev: dict[str, Any] = {
+                "type": etype,
+                "start_sec": round(rs, 2),
+                "end_sec": round(re, 2),
+                "duration_sec": round(dur, 2),
+                "intensity": round(intensity, 3),
+                "confidence": round(conf, 3),
+                "relative_db": round(rel_db, 2),
+                "notes": m.notes,
+            }
+            for key in ("music_prob", "speech_prob"):
+                if key in m.meta:
+                    ev[key] = round(float(m.meta[key]), 4)
+            events.append(ev)
 
     events.sort(key=lambda e: (e["start_sec"], e["type"]))
     return events
@@ -121,6 +136,10 @@ def build_output_document(
         "speaker_pad_leading": params.speaker_pad_leading,
         "speaker_pad_trailing": params.speaker_pad_trailing,
         "speaker_stride": params.speaker_stride,
+        "music_gate": params.music_gate,
+        "device": params.device,
+        "audioset_batch_size": params.audioset_batch_size,
+        "min_applause_confidence": params.min_applause_confidence,
         "intensity_weights": params.intensity_weights,
         "ollama_host": ollama_host,
     }
