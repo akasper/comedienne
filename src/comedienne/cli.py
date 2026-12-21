@@ -14,15 +14,22 @@ from comedienne import __version__
 from comedienne.analyze import analyze_source
 from comedienne.benchmark import format_benchmark_table, run_benchmark
 from comedienne.cache import AnalysisCache, default_cache_dir
-from comedienne.config import AnalyzeParams, default_model, default_ollama_host
+from comedienne.chapters import build_chapters_document, fetch_media_info
+from comedienne.config import (
+    AnalyzeParams,
+    apply_backend_timing_defaults,
+    default_model,
+    default_ollama_host,
+    resolve_backend,
+)
 from comedienne.ollama.client import list_installed_models
-from comedienne.self_test import run_self_test
+from comedienne.self_test import run_doctor, run_self_test
 
 cache_app = typer.Typer(help="Inspect or clear on-disk analysis cache.", no_args_is_help=True)
 
 app = typer.Typer(
     name="comedienne",
-    help="Extract laughter/applause timestamps from video URLs via local Ollama.",
+    help="Laughter/applause timestamps from video (AudioSet AST default; Ollama optional).",
     no_args_is_help=True,
 )
 app.add_typer(cache_app, name="cache")
@@ -58,19 +65,61 @@ def analyze_cmd(
     ] = None,
     model: Annotated[
         str | None,
-        typer.Option("--model", envvar="OLLAMA_MODEL", help="Ollama model name."),
+        typer.Option(
+            "--model",
+            envvar="OLLAMA_MODEL",
+            help="HF model id (audioset) or Ollama model name (systemone/chat).",
+        ),
     ] = None,
     backend: Annotated[
         str,
-        typer.Option("--backend", envvar="COMEDIENNE_BACKEND"),
+        typer.Option(
+            "--backend",
+            envvar="COMEDIENNE_BACKEND",
+            help="auto|audioset (local AST, default) | systemone | chat (Ollama).",
+        ),
     ] = "auto",
     ollama_host: Annotated[
         str | None,
         typer.Option("--ollama-host", envvar="OLLAMA_HOST"),
     ] = None,
-    window: Annotated[float, typer.Option("--window")] = 10.0,
-    hop: Annotated[float, typer.Option("--hop")] = 5.0,
-    min_confidence: Annotated[float, typer.Option("--min-confidence")] = 0.5,
+    window: Annotated[
+        float | None,
+        typer.Option("--window", help="Window length (default 6s audioset / 10s Ollama)."),
+    ] = None,
+    hop: Annotated[
+        float | None,
+        typer.Option("--hop", help="Window hop (default 2s audioset / 5s Ollama)."),
+    ] = None,
+    min_confidence: Annotated[
+        float | None,
+        typer.Option(
+            "--min-confidence",
+            help="Laughter threshold (default 0.10 audioset / 0.5 Ollama).",
+        ),
+    ] = None,
+    min_applause_confidence: Annotated[
+        float | None,
+        typer.Option(
+            "--min-applause-confidence",
+            help="Applause threshold (default 0.15 audioset; else matches laughter).",
+        ),
+    ] = None,
+    music_gate: Annotated[
+        float,
+        typer.Option(
+            "--music-gate",
+            help="Reject windows with P(Music) >= gate (audioset; 1.0 disables).",
+        ),
+    ] = 0.35,
+    device: Annotated[
+        str,
+        typer.Option("--device", help="Torch device for audioset: auto|mps|cuda|cpu."),
+    ] = "auto",
+    batch_size: Annotated[
+        int,
+        typer.Option("--batch-size", help="AST inference batch size (audioset)."),
+    ] = 16,
     prefilter: Annotated[
         bool,
         typer.Option(
@@ -93,6 +142,13 @@ def analyze_cmd(
             help="Do not persist yt-dlp downloads under cache/raw/ (temp files only).",
         ),
     ] = False,
+    no_audio_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-audio-cache",
+            help="Delete normalized WAV from cache/audio/ after each run (batch hygiene).",
+        ),
+    ] = False,
     cookies_from_browser: Annotated[
         str | None,
         typer.Option("--cookies-from-browser"),
@@ -103,27 +159,83 @@ def analyze_cmd(
     ] = None,
     start: Annotated[float | None, typer.Option("--start")] = None,
     end: Annotated[float | None, typer.Option("--end")] = None,
+    chapter: Annotated[
+        list[str],
+        typer.Option(
+            "--chapter",
+            help="Analyze only chapters whose title contains this text (repeatable).",
+        ),
+    ] = None,
+    skip_chapter: Annotated[
+        list[str],
+        typer.Option(
+            "--skip-chapter",
+            help="Exclude chapters whose title contains this text (repeatable).",
+        ),
+    ] = None,
+    speaker_ref: Annotated[
+        str | None,
+        typer.Option(
+            "--speaker-ref",
+            help="WAV/MP3/M4A enrollment clip for target-speaker scanning (optional extra).",
+        ),
+    ] = None,
+    speaker_ref_range: Annotated[
+        str | None,
+        typer.Option(
+            "--speaker-ref-range",
+            help="Enroll speaker from source timestamps (e.g. 45:00-45:30).",
+        ),
+    ] = None,
+    speaker_threshold: Annotated[float, typer.Option("--speaker-threshold")] = 0.55,
+    speaker_pad: Annotated[
+        float | None,
+        typer.Option(
+            "--speaker-pad",
+            help="Trailing pad in seconds after matched speech (default 15; leading pad 2s).",
+        ),
+    ] = None,
+    speaker_stride: Annotated[float, typer.Option("--speaker-stride")] = 7.5,
 ) -> None:
     """Analyze a video or file for laughter and applause events."""
-    params = AnalyzeParams(
-        window_sec=window,
-        hop_sec=hop,
+    if skip_chapter is None:
+        skip_chapter = []
+    if chapter is None:
+        chapter = []
+    pad_trailing = 15.0 if speaker_pad is None else speaker_pad
+    if backend not in ("auto", "audioset", "systemone", "chat"):
+        console.print(f"[red]Invalid backend: {backend}[/red]")
+        raise typer.Exit(2)
+    mdl = model or default_model()
+    resolved = resolve_backend(backend, mdl)  # type: ignore[arg-type]
+    params = AnalyzeParams(use_prefilter=prefilter)
+    apply_backend_timing_defaults(
+        params,
+        resolved,
+        window=window,
+        hop=hop,
         min_confidence=min_confidence,
-        use_prefilter=prefilter,
-        start_sec=start,
-        end_sec=end,
+        min_applause_confidence=min_applause_confidence,
     )
+    params.start_sec = start
+    params.end_sec = end
+    params.chapter_patterns = list(chapter)
+    params.skip_chapter_patterns = list(skip_chapter)
+    params.speaker_ref = speaker_ref
+    params.speaker_ref_range = speaker_ref_range
+    params.speaker_threshold = speaker_threshold
+    params.speaker_pad_trailing = pad_trailing
+    params.speaker_stride = speaker_stride
+    params.music_gate = music_gate
+    params.device = device  # type: ignore[assignment]
+    params.audioset_batch_size = batch_size
     cache = AnalysisCache(
         cache_dir or default_cache_dir(),
         enabled=not no_cache,
         keep_raw_cache=not no_raw_cache and not no_cache,
+        keep_audio_cache=not no_audio_cache and not no_cache,
     )
     host = ollama_host or default_ollama_host()
-    mdl = model or default_model()
-
-    if backend not in ("auto", "systemone", "chat"):
-        console.print(f"[red]Invalid backend: {backend}[/red]")
-        raise typer.Exit(2)
 
     def progress(msg: str) -> None:
         console.print(msg)
@@ -139,11 +251,56 @@ def analyze_cmd(
             cookies_from_browser=cookies_from_browser,
             cookies_file=str(cookies) if cookies else None,
             progress=progress,
+            keep_audio_cache=not no_audio_cache and not no_cache,
         )
     except Exception as e:
         console.print(f"[red]Analyze failed:[/red] {e}")
         raise typer.Exit(1) from e
 
+    targeting = doc.get("stats", {}).get("targeting")
+    if targeting:
+        console.print(
+            "Targeting: "
+            f"analyzed {targeting.get('analyzed_duration_sec', '?')}s / "
+            f"{targeting.get('full_duration_sec', '?')}s video "
+            f"({targeting.get('skipped_pct', 0)}% skipped)"
+        )
+
+    text = json.dumps(doc, indent=2, sort_keys=False)
+    if output:
+        output.write_text(text)
+        console.print(f"Wrote {output}")
+    else:
+        typer.echo(text)
+
+
+@app.command("chapters")
+def chapters_cmd(
+    source: Annotated[str, typer.Argument(help="YouTube/Vimeo URL or local media path.")],
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write JSON to file instead of stdout."),
+    ] = None,
+    cookies_from_browser: Annotated[
+        str | None,
+        typer.Option("--cookies-from-browser"),
+    ] = None,
+    cookies: Annotated[
+        Path | None,
+        typer.Option("--cookies", help="Netscape cookies file for yt-dlp."),
+    ] = None,
+) -> None:
+    """List video chapters from yt-dlp metadata (no audio download)."""
+    try:
+        info, chapters = fetch_media_info(
+            source,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=str(cookies) if cookies else None,
+        )
+    except Exception as e:
+        console.print(f"[red]Chapter lookup failed:[/red] {e}")
+        raise typer.Exit(1) from e
+    doc = build_chapters_document(info, chapters, source=source)
     text = json.dumps(doc, indent=2, sort_keys=False)
     if output:
         output.write_text(text)
@@ -220,6 +377,20 @@ def models_cmd(
     console.print(table)
 
 
+@app.command("doctor")
+def doctor_cmd(
+    backend: Annotated[
+        str,
+        typer.Option("--backend", envvar="COMEDIENNE_BACKEND"),
+    ] = "auto",
+) -> None:
+    """Check yt-dlp, ffmpeg, and AudioSet (Ollama optional unless using Ollama backends)."""
+    report = run_doctor(backend=backend)
+    typer.echo(json.dumps(report, indent=2))
+    if not report["ok"]:
+        raise typer.Exit(1)
+
+
 @app.command("self-test")
 def self_test_cmd(
     model: Annotated[
@@ -230,9 +401,13 @@ def self_test_cmd(
         str | None,
         typer.Option("--ollama-host", envvar="OLLAMA_HOST"),
     ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", envvar="COMEDIENNE_BACKEND"),
+    ] = "auto",
 ) -> None:
-    """Verify yt-dlp, ffmpeg, Ollama, and audio inference."""
-    report = run_self_test(model=model, ollama_host=ollama_host)
+    """Verify yt-dlp, ffmpeg, and the active inference backend."""
+    report = run_self_test(model=model, ollama_host=ollama_host, backend=backend)
     typer.echo(json.dumps(report, indent=2))
     if not report["ok"]:
         raise typer.Exit(1)

@@ -13,6 +13,8 @@ def test_mcp_tools_registered():
     assert "analyze_video" in tool_names
     assert "list_models" in tool_names
     assert "self_test" in tool_names
+    assert "list_chapters" in tool_names
+    assert "doctor" in tool_names
 
 
 def test_analyze_video_tool():

@@ -8,8 +8,15 @@ from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
-from comedienne.cache import AnalysisCache, window_cache_key
-from comedienne.config import AnalyzeParams, resolve_backend
+from comedienne.audioset.backend import AudioSetClassifier, scale_audioset_intensity
+from comedienne.cache import AnalysisCache, default_cache_dir, window_cache_key
+from comedienne.config import (
+    AUDIOSET_MODEL_ID,
+    AnalyzeParams,
+    effective_min_applause,
+    effective_min_laughter,
+    resolve_backend,
+)
 from comedienne.events import WindowHit, build_output_document, merge_window_hits
 from comedienne.ingest import VideoInfo, prepare_normalized_wav
 from comedienne.ollama.client import OllamaClient, read_wav_segment
@@ -17,6 +24,11 @@ from comedienne.signal import (
     compute_envelope_from_wav,
     prefilter_candidate_regions,
     windows_for_analysis,
+)
+from comedienne.targeting import (
+    apply_speaker_targeting,
+    regions_for_analysis,
+    resolve_targeting,
 )
 
 ProgressFn = Callable[[str], None]
@@ -27,6 +39,59 @@ def _log_progress(msg: str, progress: ProgressFn | None) -> None:
         progress(msg)
     else:
         print(msg, file=sys.stderr)
+
+
+def _uses_targeting(params: AnalyzeParams) -> bool:
+    return bool(
+        params.chapter_patterns
+        or params.skip_chapter_patterns
+        or params.speaker_ref
+        or params.speaker_ref_range
+    )
+
+
+def _result_to_hits(
+    result: dict[str, Any],
+    abs_ws: float,
+    abs_we: float,
+    *,
+    min_laugh: float,
+    min_app: float,
+) -> list[WindowHit]:
+    meta = {
+        k: result[k]
+        for k in ("music_prob", "speech_prob", "music_gated")
+        if k in result
+    }
+    hits: list[WindowHit] = []
+    laugh_score = float(result.get("laughter_score", 0))
+    app_score = float(result.get("applause_score", 0))
+    notes = str(result.get("notes", ""))
+    if laugh_score >= min_laugh:
+        hits.append(
+            WindowHit(
+                "laughter",
+                abs_ws,
+                abs_we,
+                laugh_score,
+                float(result.get("laughter_confidence", laugh_score)),
+                notes,
+                meta=meta,
+            )
+        )
+    if app_score >= min_app:
+        hits.append(
+            WindowHit(
+                "applause",
+                abs_ws,
+                abs_we,
+                app_score,
+                float(result.get("applause_confidence", app_score)),
+                notes,
+                meta=meta,
+            )
+        )
+    return hits
 
 
 def analyze_source(
@@ -41,6 +106,7 @@ def analyze_source(
     cookies_file: str | None = None,
     progress: ProgressFn | None = None,
     keep_raw_cache: bool | None = None,
+    keep_audio_cache: bool | None = None,
 ) -> dict[str, Any]:
     params = params or AnalyzeParams()
     if cache is None:
@@ -48,154 +114,227 @@ def analyze_source(
             None,
             enabled=True,
             keep_raw_cache=True if keep_raw_cache is None else keep_raw_cache,
+            keep_audio_cache=True if keep_audio_cache is None else keep_audio_cache,
         )
-    elif keep_raw_cache is not None:
-        cache.keep_raw_cache = keep_raw_cache
-    client = OllamaClient(ollama_host)
+    else:
+        if keep_raw_cache is not None:
+            cache.keep_raw_cache = keep_raw_cache
+        if keep_audio_cache is not None:
+            cache.keep_audio_cache = keep_audio_cache
+
     resolved = resolve_backend(backend, model)  # type: ignore[arg-type]
+    ollama_client: OllamaClient | None = None
+    if resolved != "audioset":
+        ollama_client = OllamaClient(ollama_host)
+
+    ast_classifier: AudioSetClassifier | None = None
+    if resolved == "audioset":
+        model_id = model if model else AUDIOSET_MODEL_ID
+        ast_classifier = AudioSetClassifier(
+            model_id=model_id,
+            device=params.device,
+            batch_size=params.audioset_batch_size,
+        )
+        display_model = model_id
+    else:
+        display_model = model
+
+    min_laugh = effective_min_laughter(params, resolved)
+    min_app = effective_min_applause(params, resolved)
 
     t0 = time.perf_counter()
+    plan = None
+    norm_start = params.start_sec
+    norm_end = params.end_sec
     time_offset = params.start_sec or 0.0
-    wav_path, info, fingerprint = prepare_normalized_wav(
-        source,
-        cache,
-        cookies_from_browser=cookies_from_browser,
-        cookies_file=cookies_file,
-        start_sec=params.start_sec,
-        end_sec=params.end_sec,
-    )
-    envelope = compute_envelope_from_wav(wav_path)
-    sliced_duration = envelope.duration_sec()
-    full_duration = info.duration_sec or sliced_duration
-    if params.start_sec is not None or params.end_sec is not None:
-        clip_end = params.end_sec if params.end_sec is not None else full_duration
-        analysis_duration = max(0.0, clip_end - time_offset)
-    else:
-        analysis_duration = sliced_duration
-    analysis_duration = min(analysis_duration, sliced_duration)
+    targeting_stats: dict[str, Any] = {}
+    fingerprint = ""
 
-    regions = None
-    if params.use_prefilter:
-        regions = prefilter_candidate_regions(envelope)
+    try:
+        if _uses_targeting(params):
+            plan = resolve_targeting(
+                source,
+                params,
+                cookies_from_browser=cookies_from_browser,
+                cookies_file=cookies_file,
+            )
+            norm_start = plan.normalize_start
+            norm_end = plan.normalize_end
+            time_offset = plan.time_offset
 
-    all_windows = windows_for_analysis(
-        analysis_duration,
-        params.window_sec,
-        params.hop_sec,
-        None,
-        None,
-        None,
-    )
-    windows = windows_for_analysis(
-        analysis_duration,
-        params.window_sec,
-        params.hop_sec,
-        regions if params.use_prefilter else None,
-        None,
-        None,
-    )
-    total_windows = len(all_windows)
-    prefiltered_windows = len(windows)
+        wav_path, info, fingerprint = prepare_normalized_wav(
+            source,
+            cache,
+            cookies_from_browser=cookies_from_browser,
+            cookies_file=cookies_file,
+            start_sec=norm_start,
+            end_sec=norm_end,
+        )
 
-    _log_progress(
-        f"Analyzing {info.title[:60]} — {total_windows} windows ({resolved} backend)",
-        progress,
-    )
+        if plan is not None:
+            plan.source_media_path = info.source_path or plan.source_media_path
+            plan.metadata["full_duration_sec"] = info.duration_sec
+            if params.speaker_ref or params.speaker_ref_range:
+                _log_progress("Scanning for target speaker segments…", progress)
+                cache_root = cache.root if cache.root else default_cache_dir()
+                plan = apply_speaker_targeting(
+                    plan,
+                    params,
+                    wav_path=wav_path,
+                    cache_root=cache_root,
+                )
 
-    hits: list[WindowHit] = []
+        envelope = compute_envelope_from_wav(wav_path)
+        sliced_duration = envelope.duration_sec()
+        full_duration = info.duration_sec or sliced_duration
+        if norm_start is not None or norm_end is not None:
+            clip_end = norm_end if norm_end is not None else full_duration
+            analysis_duration = max(0.0, clip_end - time_offset)
+        else:
+            analysis_duration = sliced_duration
+        analysis_duration = min(analysis_duration, sliced_duration)
 
-    for i, (ws, we) in enumerate(windows):
-        abs_ws = ws + time_offset
-        abs_we = we + time_offset
-        key = window_cache_key(
-            fingerprint,
-            model,
+        window_regions = None
+        if plan is not None:
+            window_regions, targeting_stats = regions_for_analysis(envelope, plan, params)
+        elif params.use_prefilter:
+            window_regions = prefilter_candidate_regions(envelope)
+
+        all_windows = windows_for_analysis(
+            analysis_duration,
             params.window_sec,
             params.hop_sec,
-            abs_ws,
-            abs_we,
-            resolved,
+            None,
+            None,
+            None,
         )
-        cached = cache.get_window_result(key)
-        if cached is None:
-            wav_bytes = read_wav_segment(wav_path, ws, we)
-            if resolved == "systemone":
-                result = client.systemone_classify_window(model, wav_bytes)
+        windows = windows_for_analysis(
+            analysis_duration,
+            params.window_sec,
+            params.hop_sec,
+            window_regions,
+            None,
+            None,
+        )
+        total_windows = len(all_windows)
+        prefiltered_windows = len(windows)
+
+        _log_progress(
+            f"Analyzing {info.title[:60]} — {prefiltered_windows}/{total_windows} windows "
+            f"({resolved} backend)",
+            progress,
+        )
+
+        results_by_index: dict[int, dict[str, Any]] = {}
+        pending: list[tuple[int, float, float, str]] = []
+
+        for i, (ws, we) in enumerate(windows):
+            abs_ws = ws + time_offset
+            abs_we = we + time_offset
+            key = window_cache_key(
+                fingerprint,
+                display_model,
+                params.window_sec,
+                params.hop_sec,
+                abs_ws,
+                abs_we,
+                resolved,
+                music_gate=params.music_gate if resolved == "audioset" else None,
+            )
+            cached = cache.get_window_result(key)
+            if cached is not None:
+                results_by_index[i] = cached
             else:
-                result = client.chat_classify_window(model, wav_bytes)
-            cache.set_window_result(key, result)
-        else:
-            result = cached
+                pending.append((i, ws, we, key))
 
-        laugh_score = float(result.get("laughter_score", 0))
-        app_score = float(result.get("applause_score", 0))
-        if laugh_score >= params.min_confidence:
-            hits.append(
-                WindowHit(
-                    "laughter",
-                    abs_ws,
-                    abs_we,
-                    laugh_score,
-                    float(result.get("laughter_confidence", laugh_score)),
-                    str(result.get("notes", "")),
-                )
+        if pending and resolved == "audioset":
+            assert ast_classifier is not None
+            batch_out = ast_classifier.classify_windows(
+                wav_path,
+                [(ws, we) for _, ws, we, _ in pending],
+                music_gate=params.music_gate,
             )
-        if app_score >= params.min_confidence:
-            hits.append(
-                WindowHit(
-                    "applause",
-                    abs_ws,
-                    abs_we,
-                    app_score,
-                    float(result.get("applause_confidence", app_score)),
-                    str(result.get("notes", "")),
-                )
+            for (idx, _ws, _we, key), result in zip(pending, batch_out, strict=True):
+                cache.set_window_result(key, result)
+                results_by_index[idx] = result
+            _log_progress(f"  windows {len(windows)}/{len(windows)}", progress)
+        elif pending:
+            assert ollama_client is not None
+            for n, (idx, ws, we, key) in enumerate(pending, start=1):
+                wav_bytes = read_wav_segment(wav_path, ws, we)
+                if resolved == "systemone":
+                    result = ollama_client.systemone_classify_window(display_model, wav_bytes)
+                else:
+                    result = ollama_client.chat_classify_window(display_model, wav_bytes)
+                cache.set_window_result(key, result)
+                results_by_index[idx] = result
+                if n % 20 == 0 or n == len(pending):
+                    _log_progress(
+                        f"  windows {len(results_by_index)}/{len(windows)}",
+                        progress,
+                    )
+
+        hits: list[WindowHit] = []
+        for i, (ws, we) in enumerate(windows):
+            result = results_by_index[i]
+            abs_ws = ws + time_offset
+            abs_we = we + time_offset
+            hits.extend(
+                _result_to_hits(result, abs_ws, abs_we, min_laugh=min_laugh, min_app=min_app)
             )
 
-        if (i + 1) % 20 == 0 or i + 1 == total_windows:
-            _log_progress(f"  windows {i + 1}/{total_windows}", progress)
+        intensity_scale = scale_audioset_intensity if resolved == "audioset" else None
+        events = merge_window_hits(
+            hits,
+            envelope,
+            envelope_time_offset=time_offset,
+            merge_gap_sec=params.merge_gap_sec,
+            min_confidence=min_laugh,
+            min_applause_confidence=min_app,
+            intensity_weights=params.intensity_weights,
+            model_intensity_scale=intensity_scale,
+        )
 
-    events = merge_window_hits(
-        hits,
-        envelope,
-        envelope_time_offset=time_offset,
-        merge_gap_sec=params.merge_gap_sec,
-        min_confidence=params.min_confidence,
-        intensity_weights=params.intensity_weights,
-    )
-
-    elapsed = time.perf_counter() - t0
-    stats = {
-        "total_windows": total_windows,
-        "prefiltered_windows": prefiltered_windows,
-        "elapsed_sec": round(elapsed, 2),
-    }
-
-    video: dict[str, Any] = {
-        "url": info.url,
-        "id": info.id,
-        "title": info.title,
-        "uploader": info.uploader,
-        "duration_sec": round(full_duration, 2),
-        "extractor": info.extractor,
-    }
-    if params.start_sec is not None or params.end_sec is not None:
-        slice_end = params.end_sec if params.end_sec is not None else full_duration
-        video["analysis_slice_sec"] = {
-            "start": round(time_offset, 2),
-            "end": round(slice_end, 2),
-            "duration": round(analysis_duration, 2),
+        elapsed = time.perf_counter() - t0
+        stats: dict[str, Any] = {
+            "total_windows": total_windows,
+            "prefiltered_windows": prefiltered_windows,
+            "elapsed_sec": round(elapsed, 2),
         }
+        if targeting_stats:
+            stats.update(targeting_stats)
+        if resolved == "audioset" and ast_classifier is not None:
+            stats["audioset_device"] = ast_classifier.torch_device
 
-    return build_output_document(
-        video=video,
-        model=model,
-        backend=resolved,
-        params=params,
-        stats=stats,
-        events=events,
-        ollama_host=client.host,
-    )
+        video: dict[str, Any] = {
+            "url": info.url,
+            "id": info.id,
+            "title": info.title,
+            "uploader": info.uploader,
+            "duration_sec": round(full_duration, 2),
+            "extractor": info.extractor,
+        }
+        if norm_start is not None or norm_end is not None:
+            slice_end = norm_end if norm_end is not None else full_duration
+            video["analysis_slice_sec"] = {
+                "start": round(time_offset, 2),
+                "end": round(slice_end, 2),
+                "duration": round(analysis_duration, 2),
+            }
+
+        host = ollama_client.host if ollama_client is not None else ""
+        return build_output_document(
+            video=video,
+            model=display_model,
+            backend=resolved,
+            params=params,
+            stats=stats,
+            events=events,
+            ollama_host=host,
+        )
+    finally:
+        if fingerprint and not cache.keep_audio_cache:
+            cache.release_ephemeral_audio(fingerprint)
 
 
 def video_info_to_dict(info: VideoInfo) -> dict[str, Any]:

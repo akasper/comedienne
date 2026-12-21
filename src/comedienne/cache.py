@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -69,8 +70,12 @@ def window_cache_key(
     start: float,
     end: float,
     backend: str,
+    *,
+    music_gate: float | None = None,
 ) -> str:
     raw = f"{fingerprint}|{model}|{backend}|{window_sec}|{hop_sec}|{start:.3f}|{end:.3f}"
+    if music_gate is not None:
+        raw += f"|mg:{music_gate:.4f}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -89,10 +94,13 @@ class AnalysisCache:
         *,
         enabled: bool = True,
         keep_raw_cache: bool = True,
+        keep_audio_cache: bool = True,
     ) -> None:
         self.enabled = enabled
         self.keep_raw_cache = keep_raw_cache
+        self.keep_audio_cache = keep_audio_cache
         self.root = root or default_cache_dir()
+        self._ephemeral_audio: dict[str, Path] = {}
         if self.enabled:
             self.root.mkdir(parents=True, exist_ok=True)
         self._audio_dir = self.root / "audio"
@@ -196,6 +204,8 @@ class AnalysisCache:
         return self._audio_dir / f"{fingerprint}.meta.json"
 
     def has_normalized(self, fingerprint: str) -> bool:
+        if not self.keep_audio_cache:
+            return False
         return normalized_wav_is_valid(self.normalized_audio_path(fingerprint))
 
     def load_metadata(self, fingerprint: str) -> dict[str, Any] | None:
@@ -205,7 +215,7 @@ class AnalysisCache:
         return json.loads(mp.read_text())
 
     def save_metadata(self, fingerprint: str, meta: dict[str, Any]) -> None:
-        if not self.enabled:
+        if not self.enabled or not self.keep_audio_cache:
             return
         self._audio_dir.mkdir(parents=True, exist_ok=True)
         self.metadata_path(fingerprint).write_text(json.dumps(meta, indent=2, sort_keys=True))
@@ -214,13 +224,28 @@ class AnalysisCache:
         from comedienne.ingest import assert_wav_has_samples
 
         assert_wav_has_samples(wav_path, context="cache store")
+        if not self.enabled or not self.keep_audio_cache:
+            tmp_dir = Path(tempfile.mkdtemp(prefix="comedienne-audio-"))
+            dest = tmp_dir / f"{fingerprint}.wav"
+            if wav_path.resolve() != dest.resolve():
+                shutil.copy2(wav_path, dest)
+            self._ephemeral_audio[fingerprint] = dest
+            return dest
         dest = self.normalized_audio_path(fingerprint)
-        if not self.enabled:
-            return wav_path
         self._audio_dir.mkdir(parents=True, exist_ok=True)
         if wav_path.resolve() != dest.resolve():
             shutil.copy2(wav_path, dest)
         return dest
+
+    def release_ephemeral_audio(self, fingerprint: str) -> None:
+        """Delete normalized audio kept only for a single run (--no-audio-cache)."""
+        path = self._ephemeral_audio.pop(fingerprint, None)
+        if path is None or not path.is_file():
+            return
+        parent = path.parent
+        path.unlink(missing_ok=True)
+        if parent.name.startswith("comedienne-audio-") and parent.is_dir():
+            shutil.rmtree(parent, ignore_errors=True)
 
     def get_window_result(self, key: str) -> dict[str, Any] | None:
         if not self.enabled:

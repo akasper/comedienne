@@ -167,5 +167,5 @@ def test_self_test_mocked():
     )
     from comedienne.self_test import run_self_test
 
-    report = run_self_test(model="gemma4:e2b", ollama_host=host)
+    report = run_self_test(model="gemma4:e2b", ollama_host=host, backend="chat")
     assert "ollama_audio" in report["checks"]
