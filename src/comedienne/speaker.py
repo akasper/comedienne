@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -110,11 +111,37 @@ def compute_embedding(
     return np.array(extractor.compute(stream))
 
 
+@dataclass(frozen=True)
+class SpeakerRefSpec:
+    ref_path: Path | None
+    ref_range: tuple[float, float] | None
+    needs_source_media: bool
+
+
+def parse_speaker_ref_inputs(
+    speaker_ref: str | None,
+    speaker_ref_range: str | None,
+) -> SpeakerRefSpec:
+    """Resolve CLI/MCP speaker reference into a local file and/or timestamp range."""
+    if speaker_ref_range:
+        return SpeakerRefSpec(None, parse_time_range(speaker_ref_range), True)
+    if not speaker_ref:
+        raise ValueError("speaker_ref or speaker_ref_range is required")
+    p = Path(speaker_ref)
+    if p.is_file():
+        return SpeakerRefSpec(p.resolve(), None, False)
+    if "-" in speaker_ref and not p.exists():
+        return SpeakerRefSpec(None, parse_time_range(speaker_ref), True)
+    raise FileNotFoundError(f"speaker reference not found: {speaker_ref}")
+
+
 def load_reference_embedding(
     *,
     speaker_ref_path: Path | None,
     speaker_ref_range: tuple[float, float] | None,
-    source_media_path: Path,
+    source_media_path: Path | None,
+    normalized_wav_path: Path | None = None,
+    time_offset: float = 0.0,
     extractor,
 ) -> np.ndarray:
     import tempfile
@@ -129,18 +156,47 @@ def load_reference_embedding(
         raise ValueError("speaker_ref or speaker_ref_range is required")
 
     start, end = speaker_ref_range
-    work = Path(tempfile.mkdtemp(prefix="comedienne-ref-"))
-    try:
-        ref_wav = work / "ref.wav"
-        normalize_audio(source_media_path, ref_wav, start_sec=start, end_sec=end)
-        samples, sr = load_mono_wav(ref_wav)
-        return compute_embedding(extractor, samples, sr)
-    finally:
-        import shutil
-        from contextlib import suppress
 
-        with suppress(OSError):
-            shutil.rmtree(work)
+    if source_media_path is not None and source_media_path.is_file():
+        work = Path(tempfile.mkdtemp(prefix="comedienne-ref-"))
+        try:
+            ref_wav = work / "ref.wav"
+            normalize_audio(source_media_path, ref_wav, start_sec=start, end_sec=end)
+            samples, sr = load_mono_wav(ref_wav)
+            return compute_embedding(extractor, samples, sr)
+        finally:
+            import shutil
+            from contextlib import suppress
+
+            with suppress(OSError):
+                shutil.rmtree(work)
+
+    if normalized_wav_path is not None and normalized_wav_path.is_file():
+        rel_start = start - time_offset
+        rel_end = end - time_offset
+        samples, sr = load_mono_wav(normalized_wav_path)
+        duration = len(samples) / sr
+        if rel_start < -1e-3 or rel_end > duration + 1e-3:
+            raise RuntimeError(
+                f"Speaker reference range {start:.2f}-{end:.2f}s falls outside the "
+                f"normalized audio on disk (slice offset {time_offset:.2f}s, "
+                f"duration {duration:.2f}s). Re-run without --no-raw-cache, widen "
+                f"--start/--end, or use --speaker-ref with a local audio file."
+            )
+        i0 = int(max(0.0, rel_start) * sr)
+        i1 = int(min(duration, rel_end) * sr)
+        chunk = samples[i0:i1]
+        if len(chunk) < int(0.5 * sr):
+            raise RuntimeError(
+                "Speaker reference range is too short in the normalized audio slice."
+            )
+        return compute_embedding(extractor, chunk, sr)
+
+    raise RuntimeError(
+        "Speaker reference from video timestamps requires access to the source media "
+        "file or a normalized 16 kHz WAV that contains the requested range "
+        "(e.g. omit --no-raw-cache for that download)."
+    )
 
 
 def scan_speaker_segments(
@@ -198,7 +254,7 @@ def scan_speaker_segments(
 def speaker_regions_or_raise(
     wav_path: Path,
     *,
-    source_media_path: Path,
+    source_media_path: Path | None,
     speaker_ref: str | None,
     speaker_ref_range: str | None,
     scan_regions_absolute: list[TimeSegment],
@@ -211,23 +267,15 @@ def speaker_regions_or_raise(
 ) -> tuple[list[TimeSegment], dict]:
     model = speaker_model_path(cache_root)
     extractor = create_extractor(model)
-    ref_path: Path | None = None
-    ref_range: tuple[float, float] | None = None
-    if speaker_ref_range:
-        ref_range = parse_time_range(speaker_ref_range)
-    elif speaker_ref:
-        p = Path(speaker_ref)
-        if p.is_file():
-            ref_path = p
-        elif "-" in speaker_ref and not p.exists():
-            ref_range = parse_time_range(speaker_ref)
-        else:
-            raise FileNotFoundError(f"speaker reference not found: {speaker_ref}")
+    ref_spec = parse_speaker_ref_inputs(speaker_ref, speaker_ref_range)
+    media = source_media_path if source_media_path and source_media_path.is_file() else None
 
     reference = load_reference_embedding(
-        speaker_ref_path=ref_path,
-        speaker_ref_range=ref_range,
-        source_media_path=source_media_path,
+        speaker_ref_path=ref_spec.ref_path,
+        speaker_ref_range=ref_spec.ref_range,
+        source_media_path=media,
+        normalized_wav_path=wav_path,
+        time_offset=time_offset,
         extractor=extractor,
     )
     segments = scan_speaker_segments(

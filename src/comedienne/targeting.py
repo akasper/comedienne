@@ -157,10 +157,8 @@ def apply_speaker_targeting(
     from comedienne.speaker import speaker_regions_or_raise
 
     media = plan.source_media_path
-    if media is None or not media.is_file():
-        raise RuntimeError(
-            "Speaker reference from video timestamps requires access to the source media file."
-        )
+    if media is not None and not media.is_file():
+        media = None
 
     scan_regions = plan.target_segments_absolute
     if not scan_regions:
