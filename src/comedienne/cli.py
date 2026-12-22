@@ -12,9 +12,11 @@ from rich.table import Table
 
 from comedienne import __version__
 from comedienne.analyze import analyze_source
+from comedienne.batch import default_batch_cache, run_batch
 from comedienne.benchmark import format_benchmark_table, run_benchmark
 from comedienne.cache import AnalysisCache, default_cache_dir
 from comedienne.chapters import build_chapters_document, fetch_media_info
+from comedienne.clip import cut_clips, manifest_json
 from comedienne.config import (
     AnalyzeParams,
     apply_backend_timing_defaults,
@@ -22,7 +24,9 @@ from comedienne.config import (
     default_ollama_host,
     resolve_backend,
 )
+from comedienne.export import export_document, parse_output_format
 from comedienne.ollama.client import list_installed_models
+from comedienne.reaction_classes import ReactionConfigError, configure_event_params
 from comedienne.self_test import run_doctor, run_self_test
 
 cache_app = typer.Typer(help="Inspect or clear on-disk analysis cache.", no_args_is_help=True)
@@ -196,8 +200,41 @@ def analyze_cmd(
         ),
     ] = None,
     speaker_stride: Annotated[float, typer.Option("--speaker-stride")] = 7.5,
+    events: Annotated[
+        str | None,
+        typer.Option(
+            "--events",
+            help="Comma-separated reaction classes (default: laughter,applause).",
+        ),
+    ] = None,
+    preset: Annotated[
+        str | None,
+        typer.Option(
+            "--preset",
+            help="comedy|audience|speech|all-reactions (merged with --events).",
+        ),
+    ] = None,
+    with_captions: Annotated[
+        bool,
+        typer.Option("--with-captions", help="Attach preceding transcript via yt-dlp subs."),
+    ] = False,
+    caption_window: Annotated[
+        float,
+        typer.Option("--caption-window", help="Seconds before each event for preceding_text."),
+    ] = 20.0,
+    captions_file: Annotated[
+        Path | None,
+        typer.Option("--captions-file", help="Local .vtt or .srt instead of download."),
+    ] = None,
+    format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help="json|csv|srt|vtt|edl|markdown|chapters",
+        ),
+    ] = "json",
 ) -> None:
-    """Analyze a video or file for laughter and applause events."""
+    """Analyze a video or file for laughter, applause, and other AudioSet reactions."""
     if skip_chapter is None:
         skip_chapter = []
     if chapter is None:
@@ -229,6 +266,20 @@ def analyze_cmd(
     params.music_gate = music_gate
     params.device = device  # type: ignore[assignment]
     params.audioset_batch_size = batch_size
+    try:
+        configure_event_params(params, events=events, preset=preset)
+    except ReactionConfigError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(2) from e
+    params.with_captions = with_captions or captions_file is not None
+    params.caption_window = caption_window
+    params.captions_file = str(captions_file) if captions_file else None
+    try:
+        out_fmt = parse_output_format(format)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(2) from e
+    params.output_format = out_fmt
     cache = AnalysisCache(
         cache_dir or default_cache_dir(),
         enabled=not no_cache,
@@ -266,12 +317,148 @@ def analyze_cmd(
             f"({targeting.get('skipped_pct', 0)}% skipped)"
         )
 
-    text = json.dumps(doc, indent=2, sort_keys=False)
+    text = export_document(doc, out_fmt)
     if output:
         output.write_text(text)
         console.print(f"Wrote {output}")
     else:
         typer.echo(text)
+
+
+@app.command("clip")
+def clip_cmd(
+    source: Annotated[str, typer.Argument(help="Video URL or local media path.")],
+    events_json: Annotated[
+        Path | None,
+        typer.Option("--events-json", help="Existing analyze JSON (skip inline analysis)."),
+    ] = None,
+    out_dir: Annotated[
+        Path,
+        typer.Option("--out-dir", help="Output directory for clips."),
+    ] = Path("clips"),
+    top: Annotated[int, typer.Option("--top", help="Number of highlight clips.")] = 5,
+    type: Annotated[
+        str | None,
+        typer.Option("--type", help="Filter events by type (e.g. laughter)."),
+    ] = None,
+    min_intensity: Annotated[
+        float,
+        typer.Option("--min-intensity", help="Minimum intensity to consider."),
+    ] = 0.0,
+    lead: Annotated[float, typer.Option("--lead", help="Seconds before event start.")] = 15.0,
+    tail: Annotated[float, typer.Option("--tail", help="Seconds after event start.")] = 5.0,
+    audio_only: Annotated[bool, typer.Option("--audio-only")] = False,
+) -> None:
+    """Cut top-N reaction clips with ffmpeg (inline analyze or --events-json)."""
+    if events_json is not None:
+        doc = json.loads(events_json.read_text())
+    else:
+        console.print("Running inline analysis (use --events-json to reuse prior output)…")
+        doc = analyze_source(
+            source,
+            model=default_model(),
+            backend="audioset",
+            params=AnalyzeParams(),
+            cache=AnalysisCache(default_cache_dir(), enabled=True),
+        )
+
+    def progress(msg: str) -> None:
+        console.print(msg)
+
+    try:
+        manifest = cut_clips(
+            source,
+            doc,
+            out_dir=out_dir,
+            top=top,
+            event_type=type,
+            min_intensity=min_intensity,
+            lead_sec=lead,
+            tail_sec=tail,
+            audio_only=audio_only,
+            progress=progress,
+        )
+    except Exception as e:
+        console.print(f"[red]Clip failed:[/red] {e}")
+        raise typer.Exit(1) from e
+    typer.echo(manifest_json(manifest))
+
+
+@app.command("batch")
+def batch_cmd(
+    batch_input: Annotated[
+        str,
+        typer.Argument(help="Playlist/channel URL or text file of sources."),
+    ],
+    output: Annotated[
+        Path,
+        typer.Option("--output", help="JSONL results path."),
+    ] = Path("results.jsonl"),
+    resume: Annotated[
+        bool,
+        typer.Option("--resume", help="Skip sources already in output."),
+    ] = False,
+    fail_fast: Annotated[bool, typer.Option("--fail-fast")] = False,
+    model: Annotated[str | None, typer.Option("--model", envvar="OLLAMA_MODEL")] = None,
+    backend: Annotated[str, typer.Option("--backend", envvar="COMEDIENNE_BACKEND")] = "auto",
+    ollama_host: Annotated[str | None, typer.Option("--ollama-host", envvar="OLLAMA_HOST")] = None,
+    device: Annotated[str, typer.Option("--device")] = "auto",
+    batch_size: Annotated[int, typer.Option("--batch-size")] = 16,
+    events: Annotated[str | None, typer.Option("--events")] = None,
+    preset: Annotated[str | None, typer.Option("--preset")] = None,
+    speaker_ref: Annotated[str | None, typer.Option("--speaker-ref")] = None,
+    with_captions: Annotated[bool, typer.Option("--with-captions")] = False,
+    music_gate: Annotated[float, typer.Option("--music-gate")] = 0.35,
+    no_raw_cache: Annotated[bool, typer.Option("--no-raw-cache")] = True,
+    no_audio_cache: Annotated[bool, typer.Option("--no-audio-cache")] = True,
+    cache_dir: Annotated[Path | None, typer.Option("--cache-dir")] = None,
+) -> None:
+    """Analyze many sources; one JSON object per line (--resume for disk-safe reruns)."""
+    mdl = model or default_model()
+    resolved = resolve_backend(backend, mdl)  # type: ignore[arg-type]
+    params = AnalyzeParams()
+    apply_backend_timing_defaults(
+        params,
+        resolved,
+        window=None,
+        hop=None,
+        min_confidence=None,
+        min_applause_confidence=None,
+    )
+    try:
+        configure_event_params(params, events=events, preset=preset)
+    except ReactionConfigError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(2) from e
+    params.device = device  # type: ignore[assignment]
+    params.audioset_batch_size = batch_size
+    params.speaker_ref = speaker_ref
+    params.with_captions = with_captions
+    params.music_gate = music_gate
+    cache = default_batch_cache(cache_dir)
+    cache.keep_raw_cache = not no_raw_cache
+    cache.keep_audio_cache = not no_audio_cache
+
+    def progress(msg: str) -> None:
+        console.print(msg)
+
+    try:
+        summary = run_batch(
+            batch_input,
+            output_path=output,
+            params=params,
+            model=mdl,
+            backend=backend,
+            ollama_host=ollama_host or default_ollama_host(),
+            cache=cache,
+            resume=resume,
+            fail_fast=fail_fast,
+            progress=progress,
+        )
+    except Exception as e:
+        console.print(f"[red]Batch stopped:[/red] {e}")
+        raise typer.Exit(1) from e
+    typer.echo(json.dumps(summary, indent=2))
 
 
 @app.command("chapters")

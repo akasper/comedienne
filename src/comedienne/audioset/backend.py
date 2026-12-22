@@ -8,17 +8,16 @@ from typing import Any, Literal
 import numpy as np
 
 from comedienne.config import AUDIOSET_MODEL_ID, DeviceKind
+from comedienne.reaction_classes import (
+    DEFAULT_EVENTS,
+    MUSIC_GATE_AFFECTED,
+    REACTION_LABELS,
+    scale_event_intensity,
+)
 from comedienne.signal import SAMPLE_RATE, load_mono_wav
 
-LAUGHTER_LABELS = (
-    "Laughter",
-    "Chuckle, chortle",
-    "Giggle",
-    "Snicker",
-    "Belly laugh",
-    "Baby laughter",
-)
-APPLAUSE_LABELS = ("Applause", "Cheering", "Clapping")
+LAUGHTER_LABELS = REACTION_LABELS["laughter"]
+APPLAUSE_LABELS = REACTION_LABELS["applause"] + ("Cheering", "Clapping")
 MUSIC_LABEL = "Music"
 SPEECH_LABEL = "Speech"
 
@@ -46,41 +45,60 @@ def _max_label_prob(probs: np.ndarray, label2id: dict[str, int], labels: tuple[s
     return max(vals) if vals else 0.0
 
 
+def event_score(
+    probs: np.ndarray,
+    label2id: dict[str, int],
+    event_name: str,
+) -> float:
+    labels = REACTION_LABELS.get(event_name, ())
+    return _max_label_prob(probs, label2id, labels)
+
+
 def aggregate_ast_probs(
     probs: np.ndarray,
     label2id: dict[str, int],
     *,
     music_gate: float,
+    active_events: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Map a single window's sigmoid probabilities to comedienne window result."""
-    laughter = _max_label_prob(probs, label2id, LAUGHTER_LABELS)
-    applause = _max_label_prob(probs, label2id, APPLAUSE_LABELS)
+    active = active_events or DEFAULT_EVENTS
+    scores: dict[str, float] = {
+        name: event_score(probs, label2id, name) for name in active
+    }
     music = _max_label_prob(probs, label2id, (MUSIC_LABEL,))
     speech = _max_label_prob(probs, label2id, (SPEECH_LABEL,))
     gated = music >= music_gate
     notes = ""
     if gated:
         notes = f"music_gate (P(Music)={music:.4f})"
-        laughter = 0.0
-        applause = 0.0
-    return {
-        "laughter_score": laughter,
-        "applause_score": applause,
-        "laughter_confidence": laughter,
-        "applause_confidence": applause,
+        for name in active:
+            if name in MUSIC_GATE_AFFECTED:
+                scores[name] = 0.0
+
+    out: dict[str, Any] = {
         "music_prob": music,
         "speech_prob": speech,
         "music_gated": gated,
         "notes": notes,
         "backend": "audioset",
+        "active_events": list(active),
     }
+    for name, score in scores.items():
+        out[f"{name}_score"] = score
+        out[f"{name}_confidence"] = score
+
+    # Legacy keys for Ollama parity and existing tests
+    out["laughter_score"] = scores.get("laughter", 0.0)
+    out["applause_score"] = scores.get("applause", 0.0)
+    out["laughter_confidence"] = out["laughter_score"]
+    out["applause_confidence"] = out["applause_score"]
+    return out
 
 
-def scale_audioset_intensity(score: float, event_type: EventKind) -> float:
-    """Spread low AST laughter probabilities into a usable 0–1 intensity input."""
-    if event_type == "laughter":
-        return float(min(1.0, score / 0.32))
-    return float(min(1.0, score / 0.75))
+def scale_audioset_intensity(score: float, event_type: str) -> float:
+    """Spread low AST probabilities into a usable 0–1 intensity input."""
+    return scale_event_intensity(score, event_type)
 
 
 @dataclass
@@ -151,6 +169,7 @@ class AudioSetClassifier:
         windows: list[tuple[float, float]],
         *,
         music_gate: float,
+        active_events: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         if not windows:
             return []
@@ -180,6 +199,11 @@ class AudioSetClassifier:
                 probs = torch.sigmoid(logits).cpu().numpy()
             for row in probs:
                 results.append(
-                    aggregate_ast_probs(row, self._label2id, music_gate=music_gate)
+                    aggregate_ast_probs(
+                        row,
+                        self._label2id,
+                        music_gate=music_gate,
+                        active_events=active_events,
+                    )
                 )
         return results
