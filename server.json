@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.akasper/comedienne",
+  "title": "Comedienne",
+  "description": "Local AudioSet AST MCP: laughter, applause, and crowd-reaction timestamps from video URLs.",
+  "websiteUrl": "https://github.com/akasper/comedienne",
+  "repository": {
+    "url": "https://github.com/akasper/comedienne",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "comedienne",
+      "version": "1.0.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "comedienne-mcp"
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "optionalExtras": {
+        "speaker": "Install with uv tool install 'comedienne[speaker]' or uvx --from 'comedienne[speaker]' comedienne-mcp for target-speaker pre-scan (sherpa-onnx)."
+      }
+    }
+  }
+}

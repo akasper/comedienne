@@ -1,117 +1,186 @@
 # Comedienne
 
-**Comedienne** is a Python CLI and [MCP](https://modelcontextprotocol.io/) server for AI agents. It takes a video URL (YouTube, Vimeo, or any `yt-dlp`-supported URL) or a local audio/video file and produces **timestamps** and **calibrated intensity scores** (`0.0–1.0`) for **laughter** and **applause**.
+[![CI](https://github.com/akasper/comedienne/actions/workflows/ci.yml/badge.svg)](https://github.com/akasper/comedienne/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)](https://modelcontextprotocol.io/)
 
-## Default: AudioSet AST (no server)
+**Comedienne** finds **laughter** and **applause** in video and audio—locally, with calibrated timestamps—for AI agents, researchers, and editors working on sermons, stand-up, podcasts, and keynotes. Default backend is on-device **AudioSet AST** (no API keys, no Ollama required).
 
-**Default backend:** `audioset` (also used for `--backend auto`). It runs
-[`MIT/ast-finetuned-audioset-10-10-0.4593`](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593)
-locally via `transformers` + `torch` + `soundfile`. No Ollama required.
+<!-- mcp-name: io.github.akasper/comedienne -->
 
-- **Device:** `mps` on Apple Silicon when available, else `cuda`, else `cpu` (`--device auto|mps|cuda|cpu`).
-- **Defaults:** 6 s windows, 2 s hop; laughter threshold `0.10`, applause `0.15`; `--music-gate 0.35` rejects theme music (use `1.0` to disable).
-- **Scores:** `confidence` is the raw AST probability; `intensity` blends a scaled AST score with loudness/duration from the RMS envelope.
+## 30-second quickstart
 
-Optional **[Ollama](https://ollama.com/)** backends (`--backend systemone` or `chat`) remain available for multimodal models.
+```bash
+# Zero-install (after PyPI publish)
+uvx --from comedienne comedienne doctor
+uvx --from comedienne comedienne analyze "https://youtu.be/VIDEO_ID" -o results.json
 
-Optional **target-speaker scanning** uses CPU `sherpa-onnx` (`pip install 'comedienne[speaker]'`). Optional RMS **pre-filter** (`--prefilter`) helps slow Ollama chat models.
+# Installed tool
+uv tool install comedienne
+uv tool install 'comedienne[speaker]'   # optional target-speaker pre-scan
 
-**Chapter flags:** `--chapter` requires chapter metadata; if nothing matches (or the video has no chapters), analysis fails with a clear error. `--skip-chapter` on a chapter-less source logs a note and analyzes the full video. Chapter ranges intersect `--start` / `--end`. Event timestamps always refer to the original video timeline.
+# Until the first PyPI release
+uv tool install "git+https://github.com/akasper/comedienne.git"
+```
+
+Apple Silicon tip: add `--device mps --batch-size 32` for faster AST inference.
+
+## Example output
+
+Input:
+
+```bash
+uvx --from comedienne comedienne analyze \
+  "https://www.youtube.com/watch?v=dQw4w9WgXcQ" \
+  --start 42 --end 120 -o sample.json
+```
+
+Excerpt of `sample.json` (fields abbreviated):
+
+```json
+{
+  "schema_version": "1.0",
+  "video": { "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "…" },
+  "backend": "audioset",
+  "model": "MIT/ast-finetuned-audioset-10-10-0.4593",
+  "events": [
+    {
+      "type": "laughter",
+      "start_sec": 58.24,
+      "end_sec": 61.02,
+      "duration_sec": 2.78,
+      "confidence": 0.412,
+      "intensity": 0.685,
+      "relative_db": -8.4,
+      "music_prob": 0.05,
+      "speech_prob": 0.71,
+      "notes": ""
+    }
+  ]
+}
+```
+
+Review in a browser: [youtube.com/watch?v=dQw4w9WgXcQ&t=58](https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=58)
+
+## Hardware and speed (AudioSet default)
+
+Rough wall-clock for **full-video** AST on a single machine (varies with hop/window and I/O):
+
+| Device | Typical hardware | ~83 min video |
+|--------|------------------|---------------|
+| **mps** | Apple Silicon (M-series) | ~44–104 s |
+| **cuda** | NVIDIA GPU | Often faster than MPS on long files |
+| **cpu** | x86_64 / ARM server | Slowest; usable for short clips |
+
+Use `comedienne analyze … --device mps` on Mac, or `--device cuda` when CUDA is available.
+
+## Default model
+
+| Item | Value |
+|------|--------|
+| Model | [`MIT/ast-finetuned-audioset-10-10-0.4593`](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) |
+| Size | ~345 MB download on first run (cached by Hugging Face) |
+| License | BSD-3-Clause (model weights) |
+| Windows | 6 s window, 2 s hop; laughter threshold 0.10, applause 0.15 |
+| Music gate | `--music-gate 0.35` (use `1.0` to disable) |
 
 ## Requirements
 
-- Python 3.11+
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org/) on `PATH`
-- **AudioSet (default):** PyTorch + Transformers (installed with `comedienne`)
-- **Ollama (optional):** `OLLAMA_HOST`, default `http://localhost:11434`; recommended **≥ 0.40.13** for chat audio
+- **Python** 3.11+
+- **[ffmpeg](https://ffmpeg.org/)** and **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** on `PATH`
+- **PyTorch + Transformers** (installed with `comedienne`)
+- **Optional:** [Ollama](https://ollama.com/) for `--backend systemone` or `chat`
+- **Optional:** `comedienne[speaker]` (`sherpa-onnx`, CPU) for `--speaker-ref` / `--speaker-ref-range`
 
-### Ollama models (optional backend)
+## Features
 
-| Model | Backend | Notes |
-|--------|---------|--------|
-| `d1-omni:600m`, `d1-omni:2b` | `systemone` | Calibrated `noul` probabilities |
-| `gemma4:e2b`, `gemma4:e4b` | `chat` | JSON schema output (slower) |
-| `lfm3-omni:2b` | `chat` | Gemma multimodal path |
-
-Use `--backend systemone --model d1-omni:600m` (defaults: 10 s / 5 s windows, `min-confidence 0.5`).
-
-## Installation
-
-```bash
-uv tool install "git+https://github.com/akasper/comedienne.git"
-# pipx install "git+https://github.com/akasper/comedienne.git"
-
-git clone https://github.com/akasper/comedienne.git && cd comedienne
-uv sync --extra dev
-```
+- **AudioSet AST** default (`--backend auto` → `audioset`); optional Ollama multimodal backends
+- **YouTube chapters** — `comedienne chapters URL`, `--chapter`, `--skip-chapter` (strict matching)
+- **Target-speaker scanning** — analyze only when the enrolled speaker is talking
+- **URL slicing** — `--start` / `--end` with timestamps on the original timeline
+- **Batch disk hygiene** — `--no-raw-cache` and `--no-audio-cache` for 400+ video runs
+- **CLI + MCP** — same analysis surface for scripts and tool-using agents
 
 ## CLI usage
 
 ```bash
-# Default AudioSet AST (JSON on stdout)
-comedienne analyze "./sermon.wav" -o results.json
-
-# Apple Silicon / explicit device
-comedienne analyze ./sermon.wav --device mps --batch-size 32
-
-# Stricter music rejection or disable gate
-comedienne analyze ./sermon.wav --music-gate 0.25
-comedienne analyze ./sermon.wav --music-gate 1.0
-
-# Ollama alternative
-comedienne analyze ./clip.wav --backend systemone --model d1-omni:600m
-
-# Time slice (event times stay in original video seconds)
-comedienne analyze ./long.wav --start 120 --end 180
-
-# Chapter targeting
-comedienne chapters "https://www.youtube.com/watch?v=VIDEO_ID"
-comedienne analyze "https://youtu.be/VIDEO_ID" --chapter sermon
-
-# Target-speaker pre-scan (optional extra)
-comedienne analyze ./sermon.mp4 --speaker-ref ./pastor.wav
-
-# Batch disk hygiene (400-sermon runs)
-comedienne analyze URL --no-raw-cache --no-audio-cache
-
-comedienne doctor          # ffmpeg, yt-dlp, torch/AST (Ollama optional)
-comedienne self-test       # active backend probe
-comedienne cache info
+comedienne analyze ./talk.wav -o results.json
+comedienne analyze ./talk.wav --device mps --music-gate 0.25
+comedienne analyze "URL" --chapter sermon --skip-chapter worship
+comedienne analyze URL --speaker-ref ./host.wav --no-raw-cache --no-audio-cache
+comedienne doctor
+comedienne self-test
 ```
 
 ### Environment variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `COMEDIENNE_BACKEND` | `auto` → audioset | `audioset`, `systemone`, `chat` |
-| `COMEDIENNE_AUDIOSET_MODEL` | MIT AST HF id | Hugging Face model id |
+| `COMEDIENNE_BACKEND` | `auto` | `audioset`, `systemone`, `chat` |
+| `COMEDIENNE_AUDIOSET_MODEL` | MIT AST id | Hugging Face model id |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama base URL |
-| `OLLAMA_MODEL` | `d1-omni:600m` | Used when backend is Ollama |
-
-## Output schema
-
-Events include `confidence` (model probability), `intensity` (calibrated blend), `relative_db`, and for AudioSet often `music_prob` / `speech_prob`. `stats.targeting` summarizes chapter/speaker skips when used.
+| `OLLAMA_MODEL` | `d1-omni:600m` | When backend uses Ollama |
 
 ## MCP server
 
-Tools include `analyze_video` (same flags as CLI: `backend`, `music_gate`, `no_audio_cache`, chapter/speaker params), `list_chapters`, `doctor`, `self_test`, `list_models`.
+Run:
+
+```bash
+uvx --from comedienne comedienne-mcp
+```
+
+**Cursor** — `.cursor/mcp.json` or settings:
 
 ```json
 {
   "mcpServers": {
-    "comedienne": { "command": "comedienne-mcp" }
+    "comedienne": {
+      "command": "uvx",
+      "args": ["--from", "comedienne", "comedienne-mcp"]
+    }
   }
 }
 ```
 
+**Claude Desktop** — `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "comedienne": {
+      "command": "uvx",
+      "args": ["--from", "comedienne", "comedienne-mcp"]
+    }
+  }
+}
+```
+
+**Claude Code** — project or user MCP config with the same `command` / `args`.
+
+Tools: `analyze_video` (CLI-equivalent flags), `list_chapters`, `doctor`, `self_test`, `list_models`.
+
+Registry manifest: [`server.json`](server.json) (`io.github.akasper/comedienne`).
+
+## For AI agents
+
+| Resource | Path |
+|----------|------|
+| Agent skill | [`skills/comedienne/SKILL.md`](skills/comedienne/SKILL.md) |
+| LLM overview | [`llms.txt`](llms.txt) |
+| MCP registry | [`server.json`](server.json) |
+
 ## Development
 
 ```bash
+git clone https://github.com/akasper/comedienne.git && cd comedienne
 uv sync --extra dev
-ruff check src tests
-pytest
+uv run ruff check src tests
+uv run pytest
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
