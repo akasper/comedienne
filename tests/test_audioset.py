@@ -49,6 +49,19 @@ def test_music_gate_zeros_scores():
     assert out["applause_score"] == 0.0
 
 
+def test_music_gate_preserves_music_when_requested():
+    label2id = {"Laughter": 0, "Applause": 1, "Music": 2}
+    probs = np.array([0.9, 0.4, 0.55])
+    out = aggregate_ast_probs(
+        probs,
+        label2id,
+        music_gate=0.35,
+        active_events=("music", "laughter"),
+    )
+    assert out["music_score"] == pytest.approx(0.55)
+    assert out["laughter_score"] == 0.0
+
+
 def test_scale_audioset_intensity_spreads_low_laugh_scores():
     assert scale_audioset_intensity(0.16, "laughter") > 0.4
     assert scale_audioset_intensity(0.5, "applause") > 0.5

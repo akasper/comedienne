@@ -15,6 +15,20 @@ def test_mcp_tools_registered():
     assert "self_test" in tool_names
     assert "list_chapters" in tool_names
     assert "doctor" in tool_names
+    assert "clip_highlights" in tool_names
+    assert "batch_analyze" in tool_names
+
+
+def test_analyze_video_tool_accepts_events_preset():
+    mcp = _build_mcp()
+    tools = asyncio.run(mcp.list_tools())
+    analyze = next(t for t in tools if t.name == "analyze_video")
+    schema = analyze.parameters
+    props = schema.get("properties", {})
+    assert "events" in props
+    assert "preset" in props
+    assert "with_captions" in props
+    assert "output_format" in props
 
 
 def test_analyze_video_tool():

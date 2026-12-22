@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from comedienne.config import AnalyzeParams
+from comedienne.reaction_classes import DEFAULT_EVENTS
 from comedienne.signal import (
     AudioEnvelope,
     combine_intensity,
@@ -19,7 +20,7 @@ EventType = Literal["laughter", "applause"]
 
 @dataclass
 class WindowHit:
-    event_type: EventType
+    event_type: str
     start_sec: float
     end_sec: float
     model_score: float
@@ -36,20 +37,29 @@ def merge_window_hits(
     merge_gap_sec: float = 2.0,
     min_confidence: float = 0.5,
     min_applause_confidence: float | None = None,
+    event_thresholds: dict[str, float] | None = None,
     intensity_weights: dict[str, float] | None = None,
-    model_intensity_scale: Callable[[float, EventType], float] | None = None,
+    model_intensity_scale: Callable[[float, str], float] | None = None,
 ) -> list[dict[str, Any]]:
-    by_type: dict[EventType, list[WindowHit]] = {"laughter": [], "applause": []}
+    thr_map = dict(event_thresholds or {})
     app_thr = min_applause_confidence if min_applause_confidence is not None else min_confidence
+    if "applause" not in thr_map:
+        thr_map.setdefault("applause", app_thr)
+    if "laughter" not in thr_map:
+        thr_map.setdefault("laughter", min_confidence)
+
+    def _threshold(hit: WindowHit) -> float:
+        return thr_map.get(hit.event_type, min_confidence)
 
     def _passes(hit: WindowHit) -> bool:
-        thr = app_thr if hit.event_type == "applause" else min_confidence
+        thr = _threshold(hit)
         return hit.confidence >= thr or hit.model_score >= thr
 
+    by_type: dict[str, list[WindowHit]] = {}
     for h in hits:
         if not _passes(h):
             continue
-        by_type[h.event_type].append(h)
+        by_type.setdefault(h.event_type, []).append(h)
 
     events: list[dict[str, Any]] = []
     for etype, group in by_type.items():
@@ -67,12 +77,12 @@ def merge_window_hits(
                     model_score=max(last.model_score, h.model_score),
                     confidence=max(last.confidence, h.confidence),
                     notes=last.notes or h.notes,
+                    meta={**last.meta, **h.meta},
                 )
             else:
                 merged.append(h)
 
         for m in merged:
-            # Envelope is slice-relative; event timestamps stay in original-video seconds.
             env_rs = m.start_sec - envelope_time_offset
             env_re = m.end_sec - envelope_time_offset
             rs_rel, re_rel = refine_event_bounds(envelope, env_rs, env_re)
@@ -120,6 +130,7 @@ def build_output_document(
     ollama_host: str,
     extra_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    active = params.active_events or DEFAULT_EVENTS
     param_blob = {
         "window_sec": params.window_sec,
         "hop_sec": params.hop_sec,
@@ -141,6 +152,12 @@ def build_output_document(
         "audioset_batch_size": params.audioset_batch_size,
         "min_applause_confidence": params.min_applause_confidence,
         "intensity_weights": params.intensity_weights,
+        "events": list(active),
+        "preset": params.preset,
+        "with_captions": params.with_captions,
+        "captions_file": params.captions_file,
+        "caption_window": params.caption_window,
+        "output_format": params.output_format,
         "ollama_host": ollama_host,
     }
     if extra_params:

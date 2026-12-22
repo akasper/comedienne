@@ -72,10 +72,13 @@ def window_cache_key(
     backend: str,
     *,
     music_gate: float | None = None,
+    active_events: tuple[str, ...] | None = None,
 ) -> str:
     raw = f"{fingerprint}|{model}|{backend}|{window_sec}|{hop_sec}|{start:.3f}|{end:.3f}"
     if music_gate is not None:
         raw += f"|mg:{music_gate:.4f}"
+    if active_events:
+        raw += "|ev:" + ",".join(active_events)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

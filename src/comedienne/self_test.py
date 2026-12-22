@@ -14,6 +14,7 @@ from comedienne.config import (
     resolve_backend,
 )
 from comedienne.ingest import check_ffmpeg, check_yt_dlp
+from comedienne.install_hints import enrich_doctor_checks
 from comedienne.ollama.client import OllamaClient
 from comedienne.signal import write_synthetic_tone_wav
 
@@ -66,6 +67,7 @@ def run_doctor(*, backend: str = "auto") -> dict[str, Any]:
     required = ["yt_dlp", "ffmpeg", "audioset"]
     if resolved != "audioset":
         required.append("ollama")
+    enrich_doctor_checks(checks)
     all_ok = all(checks[k]["ok"] for k in required if k in checks)
     return {"ok": all_ok, "checks": checks, "backend": resolved}
 

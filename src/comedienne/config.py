@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Literal
 
+from comedienne.reaction_classes import DEFAULT_EVENTS
+
 BackendKind = Literal["auto", "audioset", "systemone", "chat"]
 ResolvedBackend = Literal["audioset", "systemone", "chat"]
 
@@ -91,6 +93,13 @@ class AnalyzeParams:
             "duration": 0.10,
         }
     )
+    active_events: tuple[str, ...] = field(default_factory=lambda: DEFAULT_EVENTS)
+    preset: str | None = None
+    event_thresholds: dict[str, float] = field(default_factory=dict)
+    with_captions: bool = False
+    captions_file: str | None = None
+    caption_window: float = 20.0
+    output_format: str = "json"
 
 
 def resolve_backend(backend: BackendKind, model: str) -> ResolvedBackend:
