@@ -1,0 +1,79 @@
+# Comedienne
+
+> Local CLI and MCP server for laughter, applause, and crowd-reaction timestamps from video and audio.
+
+## What it does
+
+- Ingests YouTube/Vimeo/`yt-dlp` URLs or local media via ffmpeg.
+- Default backend: Hugging Face AudioSet AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) with PyTorch.
+- Outputs JSON events with seconds on the **original** video timeline (slices and chapters preserve offsets).
+- Optional Ollama backends (`systemone`, `chat`), chapter filters, music gating, target-speaker pre-scan (`comedienne[speaker]`).
+
+## Zero-install CLI
+
+```bash
+uvx --from comedienne comedienne doctor
+uvx --from comedienne comedienne analyze "https://youtu.be/VIDEO_ID" -o results.json
+uv tool install comedienne
+uv tool install 'comedienne[speaker]'
+```
+
+Until PyPI is live, use: `uv tool install "git+https://github.com/akasper/comedienne.git"`
+
+## MCP (stdio)
+
+```bash
+uvx --from comedienne comedienne-mcp
+```
+
+Client config:
+
+```json
+{ "command": "uvx", "args": ["--from", "comedienne", "comedienne-mcp"] }
+```
+
+Registry name: `io.github.akasper/comedienne` (see `server.json`).
+
+Tools: `analyze_video`, `list_chapters`, `doctor`, `self_test`, `list_models`.
+
+## Core CLI flags
+
+| Flag | Purpose |
+|------|---------|
+| `--backend auto\|audioset\|systemone\|chat` | Analysis backend |
+| `--device auto\|mps\|cuda\|cpu` | Torch device (AudioSet) |
+| `--music-gate` | Reject music-like windows (default 0.35) |
+| `--start` / `--end` | Analyze a slice; timestamps stay absolute |
+| `--chapter` / `--skip-chapter` | YouTube chapter include/exclude patterns |
+| `--speaker-ref` / `--speaker-ref-range` | Target speaker (needs `[speaker]` extra) |
+| `--no-raw-cache` / `--no-audio-cache` | Batch disk hygiene |
+
+## Output JSON (schema_version 1.0)
+
+Top-level: `video`, `model`, `backend`, `params`, `stats`, `events`.
+
+Each event:
+
+- `type`: `laughter` | `applause`
+- `start_sec`, `end_sec`, `duration_sec`
+- `confidence`, `intensity`, `relative_db`, `notes`
+- optional `music_prob`, `speech_prob` (AudioSet)
+
+## Requirements
+
+- Python 3.11+, ffmpeg, yt-dlp on PATH
+- ~345 MB model download on first AudioSet run (BSD-3-Clause AST weights)
+
+## Agent resources
+
+- Skill: `skills/comedienne/SKILL.md`
+- MCP manifest: `server.json`
+- Changelog: `CHANGELOG.md`
+- Contributing: `CONTRIBUTING.md`
+
+## Common uses
+
+- Rank funniest moments in sermon or stand-up corpora
+- Find applause peaks in keynotes and panels
+- Feed timestamps into transcript/caption alignment for highlight reels
+- Batch-process hundreds of URLs with cache hygiene flags

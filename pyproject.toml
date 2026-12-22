@@ -1,12 +1,25 @@
 [project]
 name = "comedienne"
 version = "1.0.0"
-description = "CLI and MCP server: laughter/applause timestamps via local AudioSet AST (default) or Ollama"
+description = "CLI and MCP server for AI agents: laughter, applause, and crowd-reaction timestamps from video via local AudioSet AST (default), yt-dlp ingest, optional Ollama and target-speaker filtering."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "akasper" }]
-keywords = ["ollama", "mcp", "audio", "laughter", "applause", "yt-dlp"]
+keywords = [
+    "audioset",
+    "mcp",
+    "audio-analysis",
+    "ai-agents",
+    "laughter",
+    "applause",
+    "crowd-reactions",
+    "yt-dlp",
+    "ollama",
+    "video",
+    "stand-up",
+    "sermon",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -28,6 +41,12 @@ dependencies = [
     "transformers>=4.40.0",
     "soundfile>=0.12.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/akasper/comedienne"
+Repository = "https://github.com/akasper/comedienne"
+Issues = "https://github.com/akasper/comedienne/issues"
+Changelog = "https://github.com/akasper/comedienne/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 speaker = [
@@ -52,7 +71,17 @@ build-backend = "hatchling.build"
 packages = ["src/comedienne"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/comedienne", "tests", "examples", "README.md"]
+include = [
+    "src/comedienne",
+    "tests",
+    "examples",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "llms.txt",
+    "server.json",
+    "skills",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
